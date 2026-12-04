@@ -23,6 +23,16 @@
 
 ## 1. 部署中控服务器
 
+全新的服务器(尤其是精简版镜像)可能连 `git` 和 `python3-venv` 都没装,先确认一下:
+
+```bash
+# Debian/Ubuntu 系统缺什么就装什么
+apt update
+apt install -y git python3-venv python3-pip
+```
+
+然后开始部署:
+
 ```bash
 git clone <你的仓库地址> gost-proxy-manager
 cd gost-proxy-manager
