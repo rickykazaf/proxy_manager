@@ -2,9 +2,16 @@ import sqlite3
 from datetime import datetime
 
 
-def get_connection(db_path: str) -> sqlite3.Connection:
-    """Get a connection with dict-like row factory."""
-    conn = sqlite3.connect(db_path)
+def get_connection(db_path: str, check_same_thread: bool = True) -> sqlite3.Connection:
+    """Get a connection with dict-like row factory.
+
+    `check_same_thread=False` allows the returned connection to be used
+    from threads other than the one that created it (e.g. a connection
+    shared between an asyncio event loop and FastAPI's sync-route thread
+    pool). Callers that pass `check_same_thread=False` are responsible for
+    serializing concurrent access to the connection themselves.
+    """
+    conn = sqlite3.connect(db_path, check_same_thread=check_same_thread)
     conn.row_factory = sqlite3.Row
     return conn
 
