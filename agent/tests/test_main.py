@@ -180,3 +180,25 @@ def test_run_loop_survives_iteration_failure(fake_central, fake_gost):
     sleeps = []
     run_loop(fake_central, fake_gost, iterations=2, sleep_fn=sleeps.append, interval_seconds=5)
     assert sleeps == [5, 5]  # loop completed both iterations despite the first failing
+
+
+def test_run_once_recreates_drifted_service_remove_then_add(fake_central, fake_gost):
+    """PATCHing a rule's port must reach gost: old service removed, new added."""
+    fake_central.desired_state = [_rule(1, 7979)]
+    fake_gost.services = [{"name": "rule-1", "addr": ":7878",
+                           "forwarder": {"nodes": [{"name": "rule-1-target", "addr": "up:1"}]}}]
+    summary = run_once(fake_central, fake_gost)
+    assert fake_gost.calls == [("remove", "rule-1"), ("add", "rule-1")]
+    assert fake_gost.added == [("rule-1", 7979, "up", 1)]
+    assert summary == {"added": 1, "removed": 1, "failed": 0}
+    assert fake_central.reported_stats[0]["applied"] is True
+
+
+def test_run_once_drifted_service_whose_remove_fails_is_not_applied(fake_central, fake_gost):
+    fake_central.desired_state = [_rule(1, 7979)]
+    fake_gost.services = [{"name": "rule-1", "addr": ":7878",
+                           "forwarder": {"nodes": [{"name": "rule-1-target", "addr": "up:1"}]}}]
+    fake_gost.fail_remove_names = {"rule-1"}
+    fake_gost.fail_add_names = {"rule-1"}  # real gost rejects a duplicate name
+    run_once(fake_central, fake_gost)
+    assert fake_central.reported_stats[0]["applied"] is False

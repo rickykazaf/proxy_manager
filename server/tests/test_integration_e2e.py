@@ -335,3 +335,34 @@ def test_rule_whose_gost_add_fails_is_never_served(live_server, stub_gost):
         for _ in range(10)
     }
     assert {p.rsplit(":", 1)[1] for p in proxies} == {"7001"}, proxies
+
+
+def test_patched_port_reaches_gost_and_get_proxies_follows(live_server, stub_gost):
+    """PATCHing a rule's listen_port must re-create the gost service with
+    the new port, and get_proxies must only advertise the new port once
+    the agent has confirmed it (never the new port while gost still runs
+    the old one)."""
+    base_url = live_server.url
+    admin = AdminHttpHelper(base_url)
+    admin.login()
+    key = admin.create_apikey("demo")["key"]
+    central = CentralClient(base_url)
+    node_id, _ = central.register(admin.create_register_token()["token"], "n1")
+    rule = admin.create_rule(node_id, 7001, "up.example.com", 10000, "u", "p")
+    run_once(central, stub_gost)
+
+    resp = admin.session.patch(f"{base_url}/admin/api/rules/{rule['id']}",
+                               json={"listen_port": 7002})
+    resp.raise_for_status()
+    # Before the agent re-applies: the PATCH cleared the confirmation, so
+    # neither the stale port nor the not-yet-live new port is served.
+    time.sleep(2.0)
+    assert requests.get(f"{base_url}/api/get_proxies",
+                        headers={"X-Api-Key": key}).status_code == 503
+
+    summary = run_once(central, stub_gost)
+    assert summary == {"added": 1, "removed": 1, "failed": 0}
+    assert stub_gost.added[-1] == (f"rule-{rule['id']}", 7002, "up.example.com", 10000)
+    time.sleep(2.0)
+    proxy = requests.get(f"{base_url}/api/get_proxies", headers={"X-Api-Key": key}).json()["proxy"]
+    assert proxy.endswith(":7002"), proxy
