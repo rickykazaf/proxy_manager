@@ -159,7 +159,14 @@ install_gost() {
 
   local tmp_dir
   tmp_dir="$(mktemp -d)"
-  trap 'rm -rf "${tmp_dir}"' RETURN
+  # Self-clearing: a `trap ... RETURN` set inside a function is NOT
+  # automatically cleared when that function returns -- it stays the
+  # shell's active RETURN trap and fires again on a later, unrelated
+  # function's return (observed: main()'s own return), referencing
+  # tmp_dir after it has gone out of scope, which is a fatal "unbound
+  # variable" under `set -u`. Clearing the trap as part of its own body
+  # prevents it from firing a second time.
+  trap 'rm -rf "${tmp_dir}"; trap - RETURN' RETURN
 
   echo "downloading gost v${GOST_VERSION} from ${GOST_TARBALL_URL}"
   curl -fsSL "${GOST_TARBALL_URL}" -o "${tmp_dir}/gost.tar.gz"
@@ -179,7 +186,8 @@ install_agent_bundle() {
   # updates. Revisit if/when the bundle gains a version marker.
   local tmp_file
   tmp_file="$(mktemp)"
-  trap 'rm -f "${tmp_file}"' RETURN
+  # Self-clearing, see the matching comment in install_gost() above.
+  trap 'rm -f "${tmp_file}"; trap - RETURN' RETURN
 
   echo "downloading agent bundle from ${CENTRAL_URL}/install/agent-bundle.tar.gz"
   curl -fsSL "${CENTRAL_URL}/install/agent-bundle.tar.gz" -o "${tmp_file}"
