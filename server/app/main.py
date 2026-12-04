@@ -1,0 +1,38 @@
+import asyncio
+
+from fastapi import FastAPI
+
+from server.app import config, db
+from server.app.cache import ProxyCache
+from server.app.routers import admin_api, node_api
+
+app = FastAPI()
+
+# A single shared sqlite3 connection, not a connection-per-request
+# dependency: later tasks' test helpers reach the DB directly via
+# `client.app.state.db_conn`.
+db_conn = db.get_connection(config.DB_PATH, check_same_thread=False)
+db.init_db(db_conn)
+app.state.db_conn = db_conn
+
+# Built once at startup and refreshed periodically in the background (see
+# `_refresh_cache_forever` below) so `get_proxies` (Task 8) and the
+# dashboard (Task 9) see admin-made changes without a process restart.
+cache = ProxyCache(config.DB_PATH)
+cache.refresh()
+app.state.cache = cache
+
+app.include_router(node_api.router)
+app.include_router(admin_api.router)
+
+
+async def _refresh_cache_forever() -> None:
+    """Background loop: refresh `app.state.cache` every `CACHE_REFRESH_SECONDS`."""
+    while True:
+        await asyncio.sleep(config.CACHE_REFRESH_SECONDS)
+        app.state.cache.refresh()
+
+
+@app.on_event("startup")
+async def _start_background_refresh() -> None:
+    asyncio.create_task(_refresh_cache_forever())
