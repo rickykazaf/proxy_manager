@@ -1,0 +1,7 @@
+# Test-only dependencies (server/tests + agent/tests).
+-r requirements.txt
+pytest>=8
+# fastapi.testclient.TestClient is built on httpx.
+httpx>=0.27
+# Used by server/tests/test_integration_e2e.py for real-HTTP calls.
+requests>=2.31
