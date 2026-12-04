@@ -1,0 +1,110 @@
+"""Tests for ``gost_agent.main`` -- the agent's polling main loop.
+
+Uses lightweight hand-written fakes for ``CentralClient``/``GostClient``
+(rather than the real network-backed clients exercised in
+``test_central_client.py``/``test_gost_client.py``) since this module's
+job is purely to wire those two clients plus the reconciler together
+correctly.
+"""
+
+import json
+
+import pytest
+
+from gost_agent.main import load_or_register, run_once, run_loop
+
+
+class FakeCentral:
+    """Stands in for ``CentralClient`` with the same method names."""
+
+    def __init__(self):
+        self.node_id = None
+        self.node_secret = None
+        self._register_result = None
+        self.desired_state = []
+        self.reported = False
+        self.reported_stats = None
+        self.raise_on_fetch_once = False
+        self.last_register_call = None
+
+    def register_returns(self, node_id, node_secret):
+        self._register_result = (node_id, node_secret)
+
+    def register(self, token, name):
+        self.last_register_call = (token, name)
+        self.node_id, self.node_secret = self._register_result
+        return self._register_result
+
+    def fetch_desired_state(self):
+        if self.raise_on_fetch_once:
+            self.raise_on_fetch_once = False
+            raise RuntimeError("simulated fetch failure")
+        return self.desired_state
+
+    def report(self, rule_stats):
+        self.reported = True
+        self.reported_stats = rule_stats
+
+
+class FakeGost:
+    """Stands in for ``GostClient`` with the same method names."""
+
+    def __init__(self):
+        self.services = []
+        self.added = []
+        self.removed = []
+        self.metrics = {}
+
+    def list_services(self):
+        return self.services
+
+    def add_service(self, name, listen_port, target_host, target_port):
+        self.added.append((name, listen_port, target_host, target_port))
+
+    def remove_service(self, name):
+        self.removed.append(name)
+
+    def get_metrics(self):
+        return self.metrics
+
+
+@pytest.fixture
+def fake_central():
+    return FakeCentral()
+
+
+@pytest.fixture
+def fake_gost():
+    return FakeGost()
+
+
+def test_load_or_register_persists_credentials(tmp_path, fake_central):
+    path = str(tmp_path / "node.json")
+    fake_central.register_returns(7, "secret7")
+    client = load_or_register(path, "http://central", token="tok", central_factory=lambda url: fake_central)
+    assert client.node_id == 7 and client.node_secret == "secret7"
+    assert json.loads(open(path).read()) == {"node_id": 7, "node_secret": "secret7"}
+
+
+def test_load_or_register_reuses_existing_file(tmp_path):
+    path = str(tmp_path / "node.json")
+    open(path, "w").write(json.dumps({"node_id": 9, "node_secret": "s9"}))
+    client = load_or_register(path, "http://central", token=None)
+    assert client.node_id == 9 and client.node_secret == "s9"
+
+
+def test_run_once_adds_and_removes_and_reports(fake_central, fake_gost):
+    fake_central.desired_state = [{"rule_id": 1, "listen_port": 7878, "target_host": "up", "target_port": 1}]
+    fake_gost.services = [{"name": "rule-2"}]
+    summary = run_once(fake_central, fake_gost)
+    assert summary == {"added": 1, "removed": 1}
+    assert fake_gost.added == [("rule-1", 7878, "up", 1)]
+    assert fake_gost.removed == ["rule-2"]
+    assert fake_central.reported is True
+
+
+def test_run_loop_survives_iteration_failure(fake_central, fake_gost):
+    fake_central.raise_on_fetch_once = True
+    sleeps = []
+    run_loop(fake_central, fake_gost, iterations=2, sleep_fn=sleeps.append, interval_seconds=5)
+    assert sleeps == [5, 5]  # loop completed both iterations despite the first failing

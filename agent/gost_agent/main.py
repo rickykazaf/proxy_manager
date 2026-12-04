@@ -1,0 +1,170 @@
+"""Agent main loop: ties registration, reconciliation, and reporting together.
+
+The node agent runs this loop forever on each managed server:
+
+1. On first run, register with the central server using a single-use
+   token and persist the resulting ``node_id``/``node_secret`` locally
+   so subsequent runs can reuse them without a fresh token.
+2. Each cycle: fetch the desired forwarding-rule state from the central
+   server, list the services currently configured on the local gost
+   process, compute the add/remove actions needed to reconcile the two,
+   apply them, scrape gost's traffic metrics, and report them back to
+   the central server keyed by rule ID.
+3. Sleep for a configurable interval and repeat, surviving (logging,
+   not crashing on) any single iteration's failure.
+
+Uses only the standard library, deliberately -- see the module
+docstrings on ``gost_client`` and ``central_client`` for why.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import socket
+import time
+from typing import Callable
+
+from gost_agent.central_client import CentralClient
+from gost_agent.gost_client import GostClient
+from gost_agent.reconciler import compute_actions, service_name_for_rule
+
+logger = logging.getLogger("gost_agent.main")
+
+DEFAULT_CONFIG_PATH = "/etc/gost-agent/node.json"
+DEFAULT_GOST_API_URL = "http://127.0.0.1:18080"
+DEFAULT_POLL_INTERVAL_SECONDS = 5
+
+
+def load_or_register(
+    config_path: str,
+    central_url: str,
+    token: str | None,
+    central_factory: Callable[[str], CentralClient] = CentralClient,
+) -> CentralClient:
+    """Load a persisted node identity, or register fresh if none exists.
+
+    If ``config_path`` already holds a ``{"node_id", "node_secret"}``
+    JSON file (from a previous successful registration), build a client
+    via ``central_factory(central_url)`` and restore its identity from
+    that file -- no network call is made in this path.
+
+    Otherwise, ``token`` is required: a fresh client is built and used
+    to register with the central server, and the resulting identity is
+    persisted to ``config_path`` (created with mode ``0600``, since
+    ``node_secret`` is a credential) for reuse on the next run.
+    """
+    if os.path.exists(config_path):
+        with open(config_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        client = central_factory(central_url)
+        client.node_id = data["node_id"]
+        client.node_secret = data["node_secret"]
+        return client
+
+    if not token:
+        raise ValueError(
+            f"no existing node identity at {config_path!r} and no token provided "
+            "for first-time registration"
+        )
+
+    client = central_factory(central_url)
+    node_id, node_secret = client.register(token, socket.gethostname())
+
+    directory = os.path.dirname(config_path)
+    if directory:
+        os.makedirs(directory, exist_ok=True)
+    data = {"node_id": node_id, "node_secret": node_secret}
+    fd = os.open(config_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(json.dumps(data))
+
+    return client
+
+
+def run_once(central: CentralClient, gost: GostClient) -> dict:
+    """Run a single reconcile-and-report cycle.
+
+    Returns ``{"added": int, "removed": int}`` describing the actions
+    applied this cycle.
+    """
+    desired_rules = central.fetch_desired_state()
+    current_services = gost.list_services()
+    to_add, to_remove = compute_actions(desired_rules, current_services)
+
+    for rule in to_add:
+        gost.add_service(
+            service_name_for_rule(rule["rule_id"]),
+            rule["listen_port"],
+            rule["target_host"],
+            rule["target_port"],
+        )
+    for name in to_remove:
+        gost.remove_service(name)
+
+    metrics = gost.get_metrics()
+    rule_stats = []
+    for rule in desired_rules:
+        service_name = service_name_for_rule(rule["rule_id"])
+        stats = metrics.get(service_name, {})
+        rule_stats.append(
+            {
+                "rule_id": rule["rule_id"],
+                "bytes_in": stats.get("bytes_in", 0),
+                "bytes_out": stats.get("bytes_out", 0),
+                "conn_count": stats.get("conn_count", 0),
+            }
+        )
+    central.report(rule_stats)
+
+    return {"added": len(to_add), "removed": len(to_remove)}
+
+
+def run_loop(
+    central: CentralClient,
+    gost: GostClient,
+    iterations: int | None,
+    sleep_fn: Callable[[int], None],
+    interval_seconds: int,
+) -> None:
+    """Run ``run_once`` repeatedly, sleeping ``interval_seconds`` between cycles.
+
+    Runs ``iterations`` times, or forever when ``iterations is None``. A
+    failing iteration is caught and logged so it doesn't kill the loop.
+    """
+    count = 0
+    while iterations is None or count < iterations:
+        try:
+            run_once(central, gost)
+        except Exception:  # noqa: BLE001 - one bad cycle must not kill the loop
+            logger.exception("gost-agent: reconcile cycle failed")
+        sleep_fn(interval_seconds)
+        count += 1
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO)
+
+    central_url = os.environ["GOST_AGENT_CENTRAL_URL"]
+    token = os.environ.get("GOST_AGENT_TOKEN")
+    config_path = os.environ.get("GOST_AGENT_CONFIG_PATH", DEFAULT_CONFIG_PATH)
+    gost_api_url = os.environ.get("GOST_AGENT_GOST_API_URL", DEFAULT_GOST_API_URL)
+    interval_seconds = int(
+        os.environ.get("GOST_AGENT_POLL_INTERVAL_SECONDS", DEFAULT_POLL_INTERVAL_SECONDS)
+    )
+
+    central = load_or_register(config_path, central_url, token)
+    gost = GostClient(gost_api_url)
+
+    run_loop(
+        central,
+        gost,
+        iterations=None,
+        sleep_fn=time.sleep,
+        interval_seconds=interval_seconds,
+    )
+
+
+if __name__ == "__main__":
+    main()
