@@ -17,6 +17,18 @@ def _sign(payload_b64: str, secret_key: str) -> str:
     return base64.urlsafe_b64encode(sig).decode("ascii")
 
 
+def _secure_str_eq(a: str, b: str) -> bool:
+    """Constant-time string comparison that never raises.
+
+    `hmac.compare_digest` refuses to compare two `str` objects if either
+    contains non-ASCII characters (it raises `TypeError`). Since these
+    comparisons are used on attacker-controlled input (session tokens,
+    login form fields, node secrets), encode both sides to bytes first so
+    arbitrary Unicode input can never cause an exception to escape.
+    """
+    return hmac.compare_digest(a.encode("utf-8"), b.encode("utf-8"))
+
+
 def create_session_token(username: str, ttl_seconds: int = SESSION_TOKEN_TTL_SECONDS) -> str:
     """Create a signed, expiring session token for the given username.
 
@@ -42,7 +54,7 @@ def verify_session_token(token: str) -> str | None:
         return None
 
     expected_sig_b64 = _sign(payload_b64, config.SECRET_KEY)
-    if not hmac.compare_digest(sig_b64, expected_sig_b64):
+    if not _secure_str_eq(sig_b64, expected_sig_b64):
         return None
 
     try:
@@ -60,8 +72,8 @@ def verify_session_token(token: str) -> str | None:
 
 def verify_admin_credentials(username: str, password: str) -> bool:
     """Check username/password against the configured admin credentials."""
-    username_ok = hmac.compare_digest(username, config.ADMIN_USERNAME)
-    password_ok = hmac.compare_digest(password, config.ADMIN_PASSWORD)
+    username_ok = _secure_str_eq(username, config.ADMIN_USERNAME)
+    password_ok = _secure_str_eq(password, config.ADMIN_PASSWORD)
     return username_ok and password_ok
 
 
@@ -72,4 +84,4 @@ def verify_node_secret(conn: sqlite3.Connection, node_id: int, node_secret: str)
     row = cursor.fetchone()
     if row is None or row[0] is None:
         return False
-    return hmac.compare_digest(row[0], node_secret)
+    return _secure_str_eq(row[0], node_secret)

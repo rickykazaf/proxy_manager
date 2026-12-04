@@ -44,6 +44,28 @@ def test_session_token_rejects_expired(monkeypatch):
     assert auth.verify_session_token(token) is None
 
 
+def test_session_token_rejects_non_ascii_without_raising(monkeypatch):
+    monkeypatch.setattr(config, "SECRET_KEY", "testkey")
+    # Non-ASCII signature half: hmac.compare_digest raises TypeError on
+    # non-ASCII str input unless both sides are encoded to bytes first.
+    assert auth.verify_session_token("AAAA.é") is None
+    # Non-ASCII payload half too.
+    assert auth.verify_session_token("é.AAAA") is None
+
+
+def test_admin_credentials_rejects_non_ascii_without_raising(monkeypatch):
+    monkeypatch.setattr(config, "ADMIN_USERNAME", "admin")
+    monkeypatch.setattr(config, "ADMIN_PASSWORD", "secret")
+    assert auth.verify_admin_credentials("admin", "é") is False
+    assert auth.verify_admin_credentials("é", "secret") is False
+
+
+def test_verify_node_secret_rejects_non_ascii_without_raising(tmp_path):
+    conn = db.get_connection(str(tmp_path / "t.db")); db.init_db(conn)
+    node_id = db.create_node(conn, "n1", "1.2.3.4", "realsecret")
+    assert auth.verify_node_secret(conn, node_id, "é") is False
+
+
 def test_verify_node_secret(tmp_path):
     conn = db.get_connection(str(tmp_path / "t.db")); db.init_db(conn)
     node_id = db.create_node(conn, "n1", "1.2.3.4", "realsecret")
