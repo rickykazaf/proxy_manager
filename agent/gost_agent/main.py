@@ -114,6 +114,18 @@ def run_once(central: CentralClient, gost: GostClient) -> dict:
                 "bytes_in": stats.get("bytes_in", 0),
                 "bytes_out": stats.get("bytes_out", 0),
                 "conn_count": stats.get("conn_count", 0),
+                # `gost.get_metrics()` only exposes cumulative counters, not
+                # a rate, and this loop doesn't track previous-cycle byte
+                # counts to derive one itself -- so there's no real value to
+                # report yet. Still required: the central server's
+                # `/api/nodes/{id}/report` request model (`RuleStatEntry` in
+                # `server/app/routers/node_api.py`) declares `rate_bps` as a
+                # required field, and omitting it here caused a real 422 at
+                # the real HTTP boundary (caught by
+                # `server/tests/test_integration_e2e.py`, which is the only
+                # test that exercises this client against that real model
+                # instead of a hand-written fake on one side or the other).
+                "rate_bps": 0.0,
             }
         )
     central.report(rule_stats)
