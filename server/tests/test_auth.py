@@ -66,6 +66,28 @@ def test_verify_node_secret_rejects_non_ascii_without_raising(tmp_path):
     assert auth.verify_node_secret(conn, node_id, "é") is False
 
 
+def test_session_token_rejects_lone_surrogate_without_raising(monkeypatch):
+    monkeypatch.setattr(config, "SECRET_KEY", "testkey")
+    # A lone UTF-16 surrogate is a valid Python str (e.g. json.loads can
+    # produce one from "\ud800") but plain .encode("utf-8") raises
+    # UnicodeEncodeError on it. Must still be rejected, not crash.
+    assert auth.verify_session_token("AAAA.\ud800") is None
+    assert auth.verify_session_token("\ud800.AAAA") is None
+
+
+def test_admin_credentials_rejects_lone_surrogate_without_raising(monkeypatch):
+    monkeypatch.setattr(config, "ADMIN_USERNAME", "admin")
+    monkeypatch.setattr(config, "ADMIN_PASSWORD", "secret")
+    assert auth.verify_admin_credentials("admin", "\ud800") is False
+    assert auth.verify_admin_credentials("\ud800", "secret") is False
+
+
+def test_verify_node_secret_rejects_lone_surrogate_without_raising(tmp_path):
+    conn = db.get_connection(str(tmp_path / "t.db")); db.init_db(conn)
+    node_id = db.create_node(conn, "n1", "1.2.3.4", "realsecret")
+    assert auth.verify_node_secret(conn, node_id, "\ud800") is False
+
+
 def test_verify_node_secret(tmp_path):
     conn = db.get_connection(str(tmp_path / "t.db")); db.init_db(conn)
     node_id = db.create_node(conn, "n1", "1.2.3.4", "realsecret")

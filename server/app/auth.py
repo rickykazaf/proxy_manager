@@ -12,8 +12,19 @@ SESSION_TOKEN_TTL_SECONDS = 24 * 60 * 60
 
 
 def _sign(payload_b64: str, secret_key: str) -> str:
-    """Compute the HMAC-SHA256 signature for a base64-encoded payload."""
-    sig = hmac.new(secret_key.encode("utf-8"), payload_b64.encode("utf-8"), hashlib.sha256).digest()
+    """Compute the HMAC-SHA256 signature for a base64-encoded payload.
+
+    `payload_b64` is normally pure base64 (ASCII), but `verify_session_token`
+    calls this on the raw, attacker-controlled left half of an incoming
+    token before any validation has happened -- so it must never raise,
+    even for a `str` containing a lone UTF-16 surrogate. Encode with
+    `errors="surrogatepass"` for the same reason as `_secure_str_eq`.
+    """
+    sig = hmac.new(
+        secret_key.encode("utf-8", errors="surrogatepass"),
+        payload_b64.encode("utf-8", errors="surrogatepass"),
+        hashlib.sha256,
+    ).digest()
     return base64.urlsafe_b64encode(sig).decode("ascii")
 
 
@@ -25,8 +36,23 @@ def _secure_str_eq(a: str, b: str) -> bool:
     comparisons are used on attacker-controlled input (session tokens,
     login form fields, node secrets), encode both sides to bytes first so
     arbitrary Unicode input can never cause an exception to escape.
+
+    Plain `.encode("utf-8")` (the default `errors="strict"`) still raises
+    `UnicodeEncodeError` for a `str` containing a lone UTF-16 surrogate
+    code point (e.g. `"\\ud800"`) -- such strings are reachable from
+    ordinary JSON input (`json.loads` happily decodes `"\\ud800"` into
+    one), so strict encoding alone doesn't fully close the "any `str`
+    input must not raise" requirement. `errors="surrogatepass"` encodes
+    those surrogate code points too (via a lossless, bijective 3-byte
+    form), so it never raises for any `str`, while still encoding every
+    valid (non-surrogate) string exactly as plain UTF-8 would -- i.e. it
+    can't introduce a false-equality collision between two different
+    well-formed strings.
     """
-    return hmac.compare_digest(a.encode("utf-8"), b.encode("utf-8"))
+    return hmac.compare_digest(
+        a.encode("utf-8", errors="surrogatepass"),
+        b.encode("utf-8", errors="surrogatepass"),
+    )
 
 
 def create_session_token(username: str, ttl_seconds: int = SESSION_TOKEN_TTL_SECONDS) -> str:
