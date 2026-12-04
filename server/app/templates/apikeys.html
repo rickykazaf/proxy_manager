@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}API Keys - GPM Admin{% endblock %}
+{% block content %}
+<h1>API Keys</h1>
+
+<!-- See node_detail.html for why this hidden refresh trigger exists. -->
+<button id="apikeys-refresh" style="display:none" aria-hidden="true"
+        hx-get="/admin/apikeys"
+        hx-select="#apikeys-wrap"
+        hx-target="#apikeys-wrap"
+        hx-swap="outerHTML"></button>
+
+<div id="apikeys-wrap" hx-ext="json-enc">
+  <div class="card">
+    <h2>Create API key</h2>
+    <form hx-post="/admin/api/apikeys"
+          hx-swap="none"
+          hx-on::after-request="if(event.detail.successful) document.getElementById('apikeys-refresh').click()">
+      <p><label>Name <input type="text" name="name" required></label></p>
+      <button type="submit">Create</button>
+    </form>
+  </div>
+
+  <table>
+    <thead><tr><th>Name</th><th>Key</th><th>Created</th><th>Revoked</th><th></th></tr></thead>
+    <tbody>
+      {% for key in apikeys %}
+      <tr>
+        <td>{{ key.name }}</td>
+        <td><code>{{ key.key }}</code></td>
+        <td>{{ key.created_at }}</td>
+        <td>{{ "yes" if key.revoked else "no" }}</td>
+        <td>
+          {% if not key.revoked %}
+          <button hx-delete="/admin/api/apikeys/{{ key.key }}"
+                  hx-confirm="Revoke this key?"
+                  hx-swap="none"
+                  hx-on::after-request="if(event.detail.successful) document.getElementById('apikeys-refresh').click()">Revoke</button>
+          {% endif %}
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="5" class="muted">No API keys yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

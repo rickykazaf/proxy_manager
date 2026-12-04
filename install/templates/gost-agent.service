@@ -1,0 +1,20 @@
+[Unit]
+Description=gost-agent node reconciliation daemon
+After=network.target gost.service
+Requires=gost.service
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/gost-agent/env
+WorkingDirectory=/opt/gost-agent
+# main.py is invoked as a plain script (per the install task's spec), so
+# the gost_agent package's parent directory (/opt/gost-agent) must be put
+# on PYTHONPATH explicitly for `from gost_agent.X import Y` to resolve --
+# otherwise only /opt/gost-agent/gost_agent itself would be on sys.path.
+Environment=PYTHONPATH=/opt/gost-agent
+ExecStart=/usr/bin/python3 /opt/gost-agent/gost_agent/main.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

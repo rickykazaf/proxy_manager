@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}Nodes - GPM Admin{% endblock %}
+{% block content %}
+<h1>Nodes</h1>
+
+{% if new_token %}
+<div class="card">
+  <strong>New registration token created.</strong>
+  <p>It expires at {{ new_token_expires }}. Run this on the new node (as root) to install and register it:</p>
+  <pre><code>{{ install_command }}</code></pre>
+</div>
+{% endif %}
+
+<div class="card">
+  <form method="post" action="/admin/nodes/add">
+    <button type="submit">Add node (generate registration token)</button>
+  </form>
+</div>
+
+<table>
+  <thead>
+    <tr><th>ID</th><th>Name</th><th>IP address</th><th>Status</th><th>Last seen (UTC)</th><th></th></tr>
+  </thead>
+  <tbody>
+    {% for node in nodes %}
+    <tr>
+      <td>{{ node.id }}</td>
+      <td>{{ node.name }}</td>
+      <td>{{ node.ip_address }}</td>
+      <td>{% if node.online %}<span class="online">online</span>{% else %}<span class="offline">offline</span>{% endif %}</td>
+      <td class="muted">{{ node.last_seen_at or "never" }}</td>
+      <td>
+        <a href="/admin/nodes/{{ node.id }}">View rules</a>
+        <button hx-delete="/admin/api/nodes/{{ node.id }}"
+                hx-confirm="Delete node {{ node.name }} and all its rules? Its agent will be locked out (secret revoked)."
+                hx-swap="none"
+                hx-on::after-request="if(event.detail.successful) window.location.assign('/admin/nodes')">Delete</button>
+      </td>
+    </tr>
+    {% else %}
+    <tr><td colspan="6" class="muted">No nodes registered yet.</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

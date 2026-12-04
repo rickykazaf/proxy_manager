@@ -1,0 +1,374 @@
+import sqlite3
+from datetime import datetime
+
+
+def get_connection(db_path: str, check_same_thread: bool = True) -> sqlite3.Connection:
+    """Get a connection with dict-like row factory.
+
+    `check_same_thread=False` allows the returned connection to be used
+    from threads other than the one that created it (e.g. a connection
+    shared between an asyncio event loop and FastAPI's sync-route thread
+    pool). Callers that pass `check_same_thread=False` are responsible for
+    serializing concurrent access to the connection themselves.
+    """
+    conn = sqlite3.connect(db_path, check_same_thread=check_same_thread)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def init_db(conn: sqlite3.Connection) -> None:
+    """Initialize the database schema."""
+    cursor = conn.cursor()
+
+    # Create nodes table
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS nodes (
+            id INTEGER PRIMARY KEY,
+            name TEXT,
+            ip_address TEXT,
+            node_secret TEXT,
+            created_at TEXT,
+            last_seen_at TEXT
+        )
+    """)
+
+    # Create register_tokens table
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS register_tokens (
+            token TEXT PRIMARY KEY,
+            created_at TEXT,
+            expires_at TEXT,
+            used_at TEXT
+        )
+    """)
+
+    # Create rules table
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS rules (
+            id INTEGER PRIMARY KEY,
+            node_id INTEGER,
+            listen_port INTEGER,
+            target_host TEXT,
+            target_port INTEGER,
+            username_template TEXT,
+            password_template TEXT,
+            enabled INTEGER DEFAULT 1,
+            created_at TEXT,
+            confirmed_at TEXT
+        )
+    """)
+
+    # `confirmed_at`: when this rule's node agent last reported that the
+    # rule's gost service is actually running with the rule's CURRENT
+    # config (see `confirm_rule_applied`). `ProxyCache` only serves rules
+    # with a recent confirmation, so a rule whose gost `add_service`
+    # failed (or that was never applied at all) is never handed out by
+    # `get_proxies`. Added after the initial schema shipped, so migrate
+    # older databases in place.
+    rule_columns = {row[1] for row in cursor.execute("PRAGMA table_info(rules)")}
+    if "confirmed_at" not in rule_columns:
+        cursor.execute("ALTER TABLE rules ADD COLUMN confirmed_at TEXT")
+
+    # Create apikeys table
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS apikeys (
+            id INTEGER PRIMARY KEY,
+            key TEXT UNIQUE,
+            name TEXT,
+            created_at TEXT,
+            revoked INTEGER DEFAULT 0
+        )
+    """)
+
+    # Create rule_stats table
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS rule_stats (
+            rule_id INTEGER PRIMARY KEY,
+            bytes_in INTEGER DEFAULT 0,
+            bytes_out INTEGER DEFAULT 0,
+            conn_count INTEGER DEFAULT 0,
+            rate_bps REAL DEFAULT 0,
+            updated_at TEXT
+        )
+    """)
+
+    conn.commit()
+
+
+def create_node(conn: sqlite3.Connection, name: str, ip_address: str, node_secret: str) -> int:
+    """Create a new node and return its id."""
+    cursor = conn.cursor()
+    now = datetime.utcnow().isoformat()
+    cursor.execute(
+        "INSERT INTO nodes (name, ip_address, node_secret, created_at) VALUES (?, ?, ?, ?)",
+        (name, ip_address, node_secret, now)
+    )
+    conn.commit()
+    return cursor.lastrowid
+
+
+def get_node(conn: sqlite3.Connection, node_id: int) -> dict | None:
+    """Get a node by id, or None if not found."""
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM nodes WHERE id = ?", (node_id,))
+    row = cursor.fetchone()
+    return dict(row) if row else None
+
+
+def list_nodes(conn: sqlite3.Connection) -> list[dict]:
+    """List all nodes."""
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM nodes")
+    return [dict(row) for row in cursor.fetchall()]
+
+
+def delete_node(conn: sqlite3.Connection, node_id: int) -> bool:
+    """Delete a node together with its rules and their stats.
+
+    The schema has no FOREIGN KEY/ON DELETE CASCADE (and SQLite would need
+    `PRAGMA foreign_keys=ON` for one to work), so the cascade is done
+    explicitly here, in one transaction. Deleting the row also revokes the
+    node's secret: `auth.verify_node_secret` fails for a missing node, so
+    the agent's every subsequent request gets a 401.
+
+    Returns False if the node did not exist.
+    """
+    with conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "DELETE FROM rule_stats WHERE rule_id IN (SELECT id FROM rules WHERE node_id = ?)",
+            (node_id,),
+        )
+        cursor.execute("DELETE FROM rules WHERE node_id = ?", (node_id,))
+        cursor.execute("DELETE FROM nodes WHERE id = ?", (node_id,))
+        return cursor.rowcount == 1
+
+
+def enabled_rule_with_port(
+    conn: sqlite3.Connection, node_id: int, listen_port: int, exclude_rule_id: int | None = None
+) -> dict | None:
+    """Return an enabled rule on `node_id` listening on `listen_port`, if any.
+
+    Two enabled rules on one node with the same listen port can't both run
+    in gost (the second add fails with "address in use"), so the admin API
+    rejects creating/updating into that state.
+    """
+    cursor = conn.cursor()
+    cursor.execute(
+        """SELECT * FROM rules
+           WHERE node_id = ? AND listen_port = ? AND enabled = 1 AND id != ?""",
+        (node_id, listen_port, exclude_rule_id if exclude_rule_id is not None else -1),
+    )
+    row = cursor.fetchone()
+    return dict(row) if row else None
+
+
+def touch_node_last_seen(conn: sqlite3.Connection, node_id: int, ts: str) -> None:
+    """Update a node's last_seen_at timestamp."""
+    cursor = conn.cursor()
+    cursor.execute("UPDATE nodes SET last_seen_at = ? WHERE id = ?", (ts, node_id))
+    conn.commit()
+
+
+def create_register_token(conn: sqlite3.Connection, token: str, expires_at: str) -> None:
+    """Create a new register token."""
+    cursor = conn.cursor()
+    now = datetime.utcnow().isoformat()
+    cursor.execute(
+        "INSERT INTO register_tokens (token, created_at, expires_at) VALUES (?, ?, ?)",
+        (token, now, expires_at)
+    )
+    conn.commit()
+
+
+def consume_register_token(conn: sqlite3.Connection, token: str, now: str) -> bool:
+    """
+    Atomically consume a token (mark it as used) if:
+    - Token exists
+    - Not yet used (used_at IS NULL)
+    - Not expired (expires_at > now)
+
+    Returns True if successfully consumed, False otherwise.
+    """
+    cursor = conn.cursor()
+    # Atomic update: only update if all conditions are met
+    cursor.execute(
+        """UPDATE register_tokens
+           SET used_at = ?
+           WHERE token = ? AND used_at IS NULL AND expires_at > ?""",
+        (now, token, now)
+    )
+    conn.commit()
+    # Check if the update succeeded by checking rowcount
+    return cursor.rowcount == 1
+
+
+def create_rule(
+    conn: sqlite3.Connection,
+    node_id: int,
+    listen_port: int,
+    target_host: str,
+    target_port: int,
+    username_template: str,
+    password_template: str
+) -> int:
+    """Create a new rule and return its id."""
+    cursor = conn.cursor()
+    now = datetime.utcnow().isoformat()
+    cursor.execute(
+        """INSERT INTO rules
+           (node_id, listen_port, target_host, target_port, username_template, password_template, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)""",
+        (node_id, listen_port, target_host, target_port, username_template, password_template, now)
+    )
+    conn.commit()
+    return cursor.lastrowid
+
+
+# Changing any of these means whatever the agent previously confirmed as
+# running no longer matches the rule, so the confirmation must be dropped
+# until the agent re-applies and re-confirms the new config.
+_CONFIRMATION_SENSITIVE_FIELDS = ("listen_port", "target_host", "target_port", "enabled")
+
+
+def update_rule(conn: sqlite3.Connection, rule_id: int, **fields) -> None:
+    """Update a rule with the given fields.
+
+    If the update actually changes the rule's listen port, target, or
+    enabled flag, its `confirmed_at` is cleared so `get_proxies` stops
+    serving it until the node agent confirms the new config is live.
+    """
+    if not fields:
+        return
+
+    cursor = conn.cursor()
+    existing = get_rule(conn, rule_id)
+    if existing is not None and any(
+        key in fields and fields[key] != existing[key]
+        for key in _CONFIRMATION_SENSITIVE_FIELDS
+    ):
+        fields = {**fields, "confirmed_at": None}
+    # Build the SET clause dynamically
+    set_clause = ", ".join(f"{key} = ?" for key in fields.keys())
+    values = list(fields.values()) + [rule_id]
+
+    cursor.execute(f"UPDATE rules SET {set_clause} WHERE id = ?", values)
+    conn.commit()
+
+
+def confirm_rule_applied(
+    conn: sqlite3.Connection,
+    node_id: int,
+    rule_id: int,
+    listen_port: int,
+    target_host: str,
+    target_port: int,
+    ts: str,
+) -> bool:
+    """Record that `node_id`'s agent confirmed `rule_id` is running in gost.
+
+    Only takes effect if the rule belongs to `node_id`, is enabled, and the
+    agent-reported config matches the rule's *current* config -- so a
+    confirmation for a stale config (e.g. the agent applied the old port
+    just before an admin PATCHed it) can't mark the new config as live.
+    Returns True if the confirmation was recorded.
+    """
+    cursor = conn.cursor()
+    cursor.execute(
+        """UPDATE rules SET confirmed_at = ?
+           WHERE id = ? AND node_id = ? AND enabled = 1
+             AND listen_port = ? AND target_host = ? AND target_port = ?""",
+        (ts, rule_id, node_id, listen_port, target_host, target_port),
+    )
+    conn.commit()
+    return cursor.rowcount == 1
+
+
+def delete_rule(conn: sqlite3.Connection, rule_id: int) -> None:
+    """Delete a rule."""
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM rules WHERE id = ?", (rule_id,))
+    conn.commit()
+
+
+def get_rule(conn: sqlite3.Connection, rule_id: int) -> dict | None:
+    """Get a rule by id, or None if not found."""
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM rules WHERE id = ?", (rule_id,))
+    row = cursor.fetchone()
+    return dict(row) if row else None
+
+
+def list_rules(conn: sqlite3.Connection, node_id: int | None = None) -> list[dict]:
+    """List all rules, optionally filtered by node_id."""
+    cursor = conn.cursor()
+    if node_id is None:
+        cursor.execute("SELECT * FROM rules")
+    else:
+        cursor.execute("SELECT * FROM rules WHERE node_id = ?", (node_id,))
+    return [dict(row) for row in cursor.fetchall()]
+
+
+def create_apikey(conn: sqlite3.Connection, key: str, name: str) -> int:
+    """Create a new API key and return its id."""
+    cursor = conn.cursor()
+    now = datetime.utcnow().isoformat()
+    cursor.execute(
+        "INSERT INTO apikeys (key, name, created_at) VALUES (?, ?, ?)",
+        (key, name, now)
+    )
+    conn.commit()
+    return cursor.lastrowid
+
+
+def list_apikeys(conn: sqlite3.Connection) -> list[dict]:
+    """List all API keys."""
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM apikeys")
+    return [dict(row) for row in cursor.fetchall()]
+
+
+def revoke_apikey(conn: sqlite3.Connection, key: str) -> None:
+    """Revoke an API key."""
+    cursor = conn.cursor()
+    cursor.execute("UPDATE apikeys SET revoked = 1 WHERE key = ?", (key,))
+    conn.commit()
+
+
+def is_apikey_valid(conn: sqlite3.Connection, key: str) -> bool:
+    """Check if an API key is valid (exists and not revoked)."""
+    cursor = conn.cursor()
+    cursor.execute("SELECT revoked FROM apikeys WHERE key = ?", (key,))
+    row = cursor.fetchone()
+    if row is None:
+        return False
+    return row[0] == 0  # 0 means not revoked
+
+
+def update_rule_stats(
+    conn: sqlite3.Connection,
+    rule_id: int,
+    bytes_in: int,
+    bytes_out: int,
+    conn_count: int,
+    rate_bps: float,
+    ts: str
+) -> None:
+    """Update or insert rule stats."""
+    cursor = conn.cursor()
+    # Use INSERT OR REPLACE to handle both create and update
+    cursor.execute(
+        """INSERT OR REPLACE INTO rule_stats
+           (rule_id, bytes_in, bytes_out, conn_count, rate_bps, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)""",
+        (rule_id, bytes_in, bytes_out, conn_count, rate_bps, ts)
+    )
+    conn.commit()
+
+
+def get_rule_stats(conn: sqlite3.Connection, rule_id: int) -> dict | None:
+    """Get stats for a rule, or None if not found."""
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM rule_stats WHERE rule_id = ?", (rule_id,))
+    row = cursor.fetchone()
+    return dict(row) if row else None

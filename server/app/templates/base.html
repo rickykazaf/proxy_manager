@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>{% block title %}GPM Admin{% endblock %}</title>
+  <script src="https://unpkg.com/htmx.org@1.9.12"></script>
+  <script src="https://unpkg.com/htmx.org@1.9.12/dist/ext/json-enc.js"></script>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0; background: #f7f7f8; color: #1a1a1a; }
+    header { background: #1f2933; color: white; padding: 0.75rem 1.5rem; display: flex; align-items: center; gap: 1.5rem; }
+    header a { color: white; text-decoration: none; }
+    header a:hover { text-decoration: underline; }
+    header .brand { font-weight: 600; margin-right: auto; }
+    main { padding: 1.5rem; max-width: 960px; margin: 0 auto; }
+    table { width: 100%; border-collapse: collapse; background: white; box-shadow: 0 0 0 1px #e1e4e8; }
+    th, td { text-align: left; padding: 0.5rem 0.75rem; border-bottom: 1px solid #e1e4e8; }
+    th { background: #f0f2f4; }
+    button { cursor: pointer; }
+    .card { background: white; border: 1px solid #e1e4e8; border-radius: 6px; padding: 1rem; margin-bottom: 1rem; }
+    .error { color: #c0392b; }
+    .muted { color: #6b7280; font-size: 0.9em; }
+    .online { color: #15803d; font-weight: 600; }
+    .offline { color: #b91c1c; font-weight: 600; }
+    input, button { font-size: 1em; padding: 0.35rem 0.5rem; }
+  </style>
+</head>
+<body>
+  {% block nav %}
+  <header>
+    <span class="brand">GPM Admin</span>
+    <a href="/admin/nodes">Nodes</a>
+    <a href="/admin/apikeys">API Keys</a>
+    <a href="/admin/logout">Logout</a>
+  </header>
+  {% endblock %}
+  <main>
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>
