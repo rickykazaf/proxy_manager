@@ -1,0 +1,25 @@
+[Unit]
+Description=gost port-forwarding engine (runtime API + metrics on loopback only)
+After=network.target
+Documentation=https://github.com/go-gost/gost
+
+[Service]
+Type=simple
+# -api and -metrics are bound to 127.0.0.1 only: the runtime API has no
+# authentication of its own, so it must never be reachable from outside
+# this host. The gost-agent process (running on the same host) is the
+# only intended caller. See agent/gost_agent/gost_client.py for the
+# documented caveat that the exact flag names/response shapes here are a
+# best-effort guess, not yet verified against the pinned gost release.
+ExecStart=/usr/local/bin/gost -api 127.0.0.1:18080 -metrics 127.0.0.1:9000
+Restart=always
+RestartSec=2
+# gost forwards to arbitrary target ports/hosts on behalf of rules created
+# via the dashboard, and listen ports may be <1024, so this unit runs as
+# root rather than a restricted service user. Revisit with
+# AmbientCapabilities=CAP_NET_BIND_SERVICE + a dedicated user if rules are
+# ever restricted to unprivileged ports only.
+User=root
+
+[Install]
+WantedBy=multi-user.target
