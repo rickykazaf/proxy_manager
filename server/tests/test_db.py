@@ -1,6 +1,3 @@
-import sys
-sys.path.insert(0, '/E/global_proxy_manager/.worktrees/gost-proxy-manager')
-
 import pytest
 from server.app import db
 
