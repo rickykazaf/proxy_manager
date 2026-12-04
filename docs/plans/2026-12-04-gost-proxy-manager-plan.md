@@ -437,8 +437,7 @@ git commit -m "feat: add in-memory proxy cache with online/enabled filtering"
 
 **Files:**
 - Create: `server/app/auth.py`
-- Test: included in Task 5/9's routers tests (this task has no standalone
-  HTTP route yet, so test the functions directly)
+- Modify: `server/app/config.py` (add `ADMIN_USERNAME`, `ADMIN_PASSWORD`, `SECRET_KEY`)
 - Test: `server/tests/test_auth.py`
 
 **Interfaces:**
@@ -504,10 +503,26 @@ git commit -m "feat: add admin session auth and node secret verification"
 - Create: `server/app/routers/__init__.py`, `server/app/routers/node_api.py`, `server/app/main.py`
 - Modify: `server/app/routers/admin_api.py` (created in this task for the
   token-creation endpoint only; Task 7 extends it)
+- Create: `server/tests/conftest.py`, `server/tests/helpers.py`
 - Test: `server/tests/test_node_api.py`
 
+**Shared test infrastructure (this task creates it; later tasks extend
+`helpers.py`, never redefine their own copies of these names):**
+- `server/tests/conftest.py`: a `client` pytest fixture that sets
+  `GPM_DB_PATH` to a fresh `tmp_path`-based file, `GPM_ADMIN_USERNAME`/
+  `GPM_ADMIN_PASSWORD`/`GPM_SECRET_KEY` to fixed test values, imports
+  `server.app.main.app` after those env vars are set, and yields
+  `fastapi.testclient.TestClient(app)`.
+- `server/tests/helpers.py`: `ADMIN_PASSWORD = "test-admin-password"`
+  (matching the fixture's `GPM_ADMIN_PASSWORD`) and
+  `admin_cookie(client) -> dict` — logs in via `POST /admin/login` if
+  that route exists yet, otherwise falls back to calling
+  `auth.create_session_token("admin")` directly and building the cookie
+  dict by hand, so tasks before Task 9 don't depend on Task 9's route.
+
 **Interfaces:**
-- Consumes: `db.*` (Task 1), `auth.verify_session_token` (Task 4).
+- Consumes: `db.*` (Task 1), `auth.verify_session_token` (Task 4),
+  `cache.ProxyCache` (Task 3).
 - Produces:
   - `POST /admin/api/register-tokens` (requires valid admin session
     cookie) → `{"token": str, "expires_at": str}`
@@ -515,9 +530,21 @@ git commit -m "feat: add admin session auth and node secret verification"
     on success `{"node_id": int, "node_secret": str}`; on invalid/used/
     expired token → HTTP 400.
   - `main.py` creates the FastAPI `app`, opens one shared `sqlite3`
-    connection (or a connection-per-request dependency — implementer's
-    choice, document which in code), calls `db.init_db`, and includes
-    `node_api.router` and `admin_api.router`.
+    connection (`check_same_thread=False`) and stores it as
+    `app.state.db_conn` — fixed as a single shared connection, not a
+    connection-per-request dependency, because test helpers from Task 6
+    onward reach the DB directly via `client.app.state.db_conn` — calls
+    `db.init_db`, constructs one
+    `ProxyCache(config.DB_PATH)`, calls `cache.refresh()` once
+    synchronously, and stores it as `app.state.cache` — every later
+    task that touches `app.state.cache` (Tasks 7, 8, 9, 16) depends on
+    this existing. It also registers a FastAPI startup-event background
+    `asyncio` task that loops forever: `await
+    asyncio.sleep(config.CACHE_REFRESH_SECONDS)` then
+    `app.state.cache.refresh()` — this is what lets `get_proxies`
+    (Task 8) and the dashboard (Task 9) see admin-made changes without
+    a process restart, per the plan's Global Constraints. `main.py`
+    includes `node_api.router` and `admin_api.router`.
 
 - [ ] **Step 1: Write failing tests**
 
@@ -546,12 +573,8 @@ def test_register_token_requires_admin_session(client):
     assert resp.status_code == 401
 ```
 
-(`client` and `admin_cookie` are pytest fixtures set up in this task's
-test file: `client` wraps `fastapi.testclient.TestClient(app)` against a
-temp DB; `admin_cookie` logs in via the Task 9 login endpoint — if Task 9
-isn't implemented yet, fixture instead calls `auth.create_session_token`
-directly and sets the resulting cookie, so this task's tests don't
-depend on Task 9's route existing.)
+(`client` comes from `conftest.py`, `admin_cookie` from `helpers.py`, as
+described above.)
 
 - [ ] **Step 2: Run tests to verify they fail**
 
@@ -573,7 +596,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add server/app/main.py server/app/routers/__init__.py server/app/routers/node_api.py server/app/routers/admin_api.py server/tests/test_node_api.py
+git add server/app/main.py server/app/routers/__init__.py server/app/routers/node_api.py server/app/routers/admin_api.py server/tests/conftest.py server/tests/helpers.py server/tests/test_node_api.py
 git commit -m "feat: add node registration API with single-use tokens"
 ```
 
@@ -582,12 +605,22 @@ git commit -m "feat: add node registration API with single-use tokens"
 ### Task 6: Node sync API (desired-state + report)
 
 **Files:**
-- Modify: `server/app/routers/node_api.py`
+- Modify: `server/app/routers/node_api.py`, `server/tests/helpers.py`
+  (add `register_node`, `create_rule_direct`)
 - Test: `server/tests/test_node_api.py` (extend)
 
 **Interfaces:**
 - Consumes: `db.list_rules`, `db.touch_node_last_seen`,
-  `db.update_rule_stats` (Task 1), `auth.verify_node_secret` (Task 4).
+  `db.update_rule_stats` (Task 1), `auth.verify_node_secret` (Task 4),
+  `app.state.db_conn` (Task 5).
+- Produces (added to `server/tests/helpers.py`, reused by every later
+  task's tests — do not redefine these elsewhere):
+  - `register_node(client, name: str) -> tuple[int, str]` — POSTs a
+    fresh register-token then `/api/register`, returns `(node_id,
+    node_secret)`.
+  - `create_rule_direct(app, node_id: int, listen_port: int, target_host: str, target_port: int, username_template: str = "u", password_template: str = "p", enabled: int = 1) -> int`
+    — calls `db.create_rule`/`db.update_rule` directly against
+    `app.state.db_conn`, returns the new `rule_id`.
 - Produces:
   - `GET /api/nodes/{node_id}/desired-state` header
     `Authorization: Bearer <node_secret>` → `{"rules": [{"rule_id": int,
@@ -628,9 +661,7 @@ def test_report_updates_stats_and_last_seen(client):
     assert resp.status_code == 204
 ```
 
-(`register_node` and `create_rule_direct` are small test helpers added in
-this file that call the Task 5 register endpoint and `db.create_rule`
-directly against the app's DB connection.)
+(`register_node` and `create_rule_direct` live in `server/tests/helpers.py`, as described above.)
 
 - [ ] **Step 2: Run tests to verify they fail**
 
@@ -647,7 +678,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add server/app/routers/node_api.py server/tests/test_node_api.py
+git add server/app/routers/node_api.py server/tests/helpers.py server/tests/test_node_api.py
 git commit -m "feat: add node desired-state and stats report endpoints"
 ```
 
@@ -656,14 +687,17 @@ git commit -m "feat: add node desired-state and stats report endpoints"
 ### Task 7: Rules admin API
 
 **Files:**
-- Modify: `server/app/routers/admin_api.py`, `server/app/main.py` (wire
-  `cache.refresh()` call after any write)
+- Modify: `server/app/routers/admin_api.py`
 - Test: `server/tests/test_admin_api.py`
 
 **Interfaces:**
 - Consumes: `db.create_rule`, `db.update_rule`, `db.delete_rule`,
-  `db.list_rules`, `db.get_rule` (Task 1), the shared `ProxyCache`
-  instance created in `main.py` (Task 3), `auth.verify_session_token`.
+  `db.list_rules`, `db.get_rule` (Task 1), `app.state.cache` (the shared
+  `ProxyCache` instance `main.py` creates in Task 5 — reach it in a
+  route as `request.app.state.cache`, so each route needs a `Request`
+  parameter), `auth.verify_session_token` (Task 4), `register_node`,
+  `create_rule_direct` (Task 6, from `server/tests/helpers.py`),
+  `admin_cookie` (Task 5, from `server/tests/helpers.py`).
 - Produces:
   - `POST /admin/api/nodes/{node_id}/rules` body `{"listen_port": int,
     "target_host": str, "target_port": int, "username_template": str,
@@ -735,7 +769,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add server/app/routers/admin_api.py server/app/main.py server/tests/test_admin_api.py
+git add server/app/routers/admin_api.py server/tests/test_admin_api.py
 git commit -m "feat: add rules admin CRUD API with cache invalidation"
 ```
 
@@ -746,14 +780,25 @@ git commit -m "feat: add rules admin CRUD API with cache invalidation"
 **Files:**
 - Modify: `server/app/routers/admin_api.py`
 - Create: `server/app/routers/public_api.py`
-- Modify: `server/app/main.py` (include `public_api.router`)
+- Modify: `server/app/main.py` (include `public_api.router`),
+  `server/tests/helpers.py` (add `create_apikey_direct`,
+  `revoke_apikey_direct`, `age_node_past_threshold`)
 - Test: `server/tests/test_admin_api.py` (extend), `server/tests/test_public_api.py`
 
 **Interfaces:**
-- Consumes: `db.create_apikey`, `db.list_apikeys`, `db.revoke_apikey`
-  (Task 1), `cache.get_active_entries`, `cache.get_valid_apikeys`
-  (Task 3), `credentials.render_template` (Task 2).
-- Produces:
+- Consumes: `db.create_apikey`, `db.list_apikeys`, `db.revoke_apikey`,
+  `db.touch_node_last_seen` (Task 1), `cache.get_active_entries`,
+  `cache.get_valid_apikeys` (Task 3), `credentials.render_template`
+  (Task 2), `register_node`, `create_rule_direct` (Task 6).
+- Produces (added to `server/tests/helpers.py`):
+  - `create_apikey_direct(app, name: str) -> str` — calls
+    `db.create_apikey` against `app.state.db_conn`, returns the key.
+  - `revoke_apikey_direct(app, key: str) -> None`
+  - `age_node_past_threshold(app, node_id: int) -> None` — sets that
+    node's `last_seen_at` via `db.touch_node_last_seen` to a timestamp
+    older than `config.ONLINE_THRESHOLD_SECONDS` before the real
+    current time.
+- Also produces:
   - `POST /admin/api/apikeys` body `{"name": str}` (admin auth) → 201
     `{"key": str, "name": str}`. Key generated with
     `secrets.token_urlsafe(24)`.
@@ -842,7 +887,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add server/app/routers/admin_api.py server/app/routers/public_api.py server/app/main.py server/tests/test_admin_api.py server/tests/test_public_api.py
+git add server/app/routers/admin_api.py server/app/routers/public_api.py server/app/main.py server/tests/helpers.py server/tests/test_admin_api.py server/tests/test_public_api.py
 git commit -m "feat: add apikey management and get_proxies public API"
 ```
 
@@ -860,15 +905,18 @@ git commit -m "feat: add apikey management and get_proxies public API"
 **Interfaces:**
 - Consumes: everything from Tasks 1, 3, 4, 7, 8 (calls the same `db.*`
   functions and `cache.refresh()` directly; does not re-implement
-  business logic, only renders HTML).
+  business logic, only renders HTML); `ADMIN_PASSWORD`, `register_node`,
+  `create_rule_direct` (Task 6, from `server/tests/helpers.py`).
 - Produces:
   - `GET /admin/login`, `POST /admin/login` (sets session cookie via
     `auth.create_session_token`), `GET /admin/logout`
   - `GET /admin/` → redirect to `/admin/nodes`
   - `GET /admin/nodes` → node list + "add node" action that calls the
-    Task 5 register-token endpoint server-side and renders the resulting
-    `install_command` (built from `config.CENTRAL_URL`, added to
-    `config.py` in this task, env `GPM_CENTRAL_URL`) for copy-paste.
+    Task 5 register-token endpoint server-side and renders the raw
+    `token` and `expires_at` it returns for the admin to copy. (Task 15
+    later upgrades this same page to render a full ready-to-paste
+    install command once the register-token response grows an
+    `install_command` field — that is Task 15's change, not this one.)
   - `GET /admin/nodes/{node_id}` → rule table for that node with
     htmx-powered add/enable-disable/delete controls, each hitting the
     Task 7 admin API routes directly (`hx-post`, `hx-patch`, `hx-delete`
@@ -893,10 +941,10 @@ def test_login_sets_cookie_and_allows_access(client):
     resp2 = client.get("/admin/nodes")
     assert resp2.status_code == 200
 
-def test_nodes_page_shows_install_command(client):
+def test_nodes_page_shows_new_token(client):
     client.post("/admin/login", data={"username": "admin", "password": ADMIN_PASSWORD})
     resp = client.post("/admin/nodes/add")  # or whatever route triggers token creation
-    assert "curl" in resp.text
+    assert "token" in resp.text.lower()
 
 def test_node_detail_shows_created_rule(client):
     client.post("/admin/login", data={"username": "admin", "password": ADMIN_PASSWORD})
@@ -1320,9 +1368,13 @@ git commit -m "feat: add one-click install script and systemd unit templates"
 **Files:**
 - Create: `server/app/routers/install_files.py`
 - Modify: `server/app/main.py` (include router), `server/app/config.py`
-  (add `CENTRAL_URL`/env `GPM_CENTRAL_URL`), `server/app/routers/admin_api.py`
-  (register-token response includes `install_command`)
-- Test: `server/tests/test_install_files.py`
+  (add `CENTRAL_URL`/env `GPM_CENTRAL_URL` — this is the sole task that
+  adds this constant), `server/app/routers/admin_api.py`
+  (register-token response includes `install_command`),
+  `server/app/templates/nodes.html` (Task 9's node list page: render
+  `install_command` as a copy-paste `<pre>`/`<code>` block instead of
+  the raw token now that the field exists)
+- Test: `server/tests/test_install_files.py`, `server/tests/test_dashboard.py` (extend)
 
 **Interfaces:**
 - Consumes: `config.CENTRAL_URL` (this task).
@@ -1357,25 +1409,36 @@ def test_register_token_response_includes_install_command(client, monkeypatch):
     assert "curl -fsSL http://1.2.3.4:8000/install/install.sh" in resp.json()["install_command"]
 ```
 
+```python
+# test_dashboard.py addition
+def test_nodes_page_shows_install_command(client, monkeypatch):
+    monkeypatch.setattr(config, "CENTRAL_URL", "http://1.2.3.4:8000")
+    client.post("/admin/login", data={"username": "admin", "password": ADMIN_PASSWORD})
+    resp = client.post("/admin/nodes/add")
+    assert "curl -fsSL http://1.2.3.4:8000/install/install.sh" in resp.text
+```
+
 - [ ] **Step 2: Run tests to verify they fail**
 
-Run: `pytest server/tests/test_install_files.py -v`
-Expected: FAIL (route not found).
+Run: `pytest server/tests/test_install_files.py server/tests/test_dashboard.py -v`
+Expected: FAIL (route not found / template still shows raw token).
 
-- [ ] **Step 3: Implement `install_files.py`; update `admin_api.py`'s register-token response**
+- [ ] **Step 3: Implement `install_files.py`; update `admin_api.py`'s register-token response; update `nodes.html`**
 
 Build the tarball once at app startup (e.g. in a FastAPI startup event)
 with `tarfile`, writing to a path under the system temp directory.
+Update `nodes.html` to render the new `install_command` field in a
+`<pre>`/`<code>` block.
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `pytest server/tests/test_install_files.py -v`
+Run: `pytest server/tests/test_install_files.py server/tests/test_dashboard.py -v`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add server/app/routers/install_files.py server/app/routers/admin_api.py server/app/main.py server/app/config.py server/tests/test_install_files.py
+git add server/app/routers/install_files.py server/app/routers/admin_api.py server/app/main.py server/app/config.py server/app/templates/nodes.html server/tests/test_install_files.py server/tests/test_dashboard.py
 git commit -m "feat: serve install script and agent bundle; add install command to register-token response"
 ```
 
