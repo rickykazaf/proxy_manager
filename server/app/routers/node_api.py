@@ -26,6 +26,12 @@ def register_node(body: RegisterRequest, request: Request) -> dict:
     node_secret = secrets.token_urlsafe(32)
     node_id = db.create_node(conn, body.name, ip_address, node_secret)
 
+    # A node that just successfully registered has, by definition, just been
+    # seen: stamp it online immediately so it's visible to get_proxies right
+    # away, rather than leaving it invisible until its first /desired-state
+    # poll (up to one polling interval later).
+    db.touch_node_last_seen(conn, node_id, now)
+
     return {"node_id": node_id, "node_secret": node_secret}
 
 

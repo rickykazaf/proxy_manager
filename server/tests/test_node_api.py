@@ -18,6 +18,22 @@ def test_register_with_valid_token(client):
     assert "node_id" in body and "node_secret" in body
 
 
+def test_register_stamps_last_seen_at_immediately(client):
+    """A freshly registered node must be immediately "online" (non-null,
+    recent `last_seen_at`), not just discoverable after its first real
+    `/desired-state` poll. Calls `/api/register` directly (bypassing the
+    `register_node` test helper's patching) so this exercises exactly what
+    production code does on registration.
+    """
+    resp = client.post("/admin/api/register-tokens", cookies=admin_cookie(client))
+    token = resp.json()["token"]
+    resp2 = client.post("/api/register", json={"token": token, "name": "node-a"})
+    node_id = resp2.json()["node_id"]
+
+    node = db.get_node(client.app.state.db_conn, node_id)
+    assert node["last_seen_at"] is not None
+
+
 def test_register_token_cannot_be_reused(client):
     resp = client.post("/admin/api/register-tokens", cookies=admin_cookie(client))
     token = resp.json()["token"]

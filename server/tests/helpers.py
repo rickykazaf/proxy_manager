@@ -42,15 +42,16 @@ def register_node(client: TestClient, name: str) -> tuple[int, str]:
     Mints a register token via `POST /admin/api/register-tokens` (as
     admin), then redeems it via `POST /api/register`.
 
-    Patches the node's `ip_address` and `last_seen_at` directly afterward:
-    under this project's installed `starlette.testclient.TestClient`, the
-    ASGI scope always reports the connecting client as the literal string
-    `"testclient"` (not a real IP) with no supported override hook, and
-    `POST /api/register` itself never stamps `last_seen_at` (only a real
-    heartbeat via `/desired-state` or `/report` does -- see
-    `server/app/routers/node_api.py`). Callers that need an "offline" node
-    instead use `age_node_past_threshold` to move `last_seen_at`
-    backwards from this baseline.
+    Patches the node's `ip_address` directly afterward: under this
+    project's installed `starlette.testclient.TestClient`, the ASGI scope
+    always reports the connecting client as the literal string
+    `"testclient"` (not a real IP) with no supported override hook, so
+    tests that assert on a dotted-quad address need a stand-in. (`POST
+    /api/register` itself stamps `last_seen_at` on the real node row --
+    see `server/app/routers/node_api.py` -- so a freshly registered node
+    is already "online" with no patching needed here; callers that need
+    an "offline" node use `age_node_past_threshold` to move `last_seen_at`
+    backwards from that baseline.)
     """
     token_resp = client.post("/admin/api/register-tokens", cookies=admin_cookie(client))
     token = token_resp.json()["token"]
@@ -59,10 +60,7 @@ def register_node(client: TestClient, name: str) -> tuple[int, str]:
     node_id = body["node_id"]
 
     conn = client.app.state.db_conn
-    conn.execute(
-        "UPDATE nodes SET ip_address = ?, last_seen_at = ? WHERE id = ?",
-        ("10.0.0.1", datetime.utcnow().isoformat(), node_id),
-    )
+    conn.execute("UPDATE nodes SET ip_address = ? WHERE id = ?", ("10.0.0.1", node_id))
     conn.commit()
 
     return node_id, body["node_secret"]
