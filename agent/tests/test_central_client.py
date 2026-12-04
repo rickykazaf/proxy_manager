@@ -13,6 +13,7 @@ contract, not the real server's behavior.
 import http.server
 import json
 import threading
+import time
 from urllib.parse import urlparse
 
 import pytest
@@ -42,6 +43,8 @@ class _StubCentralHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlparse(self.path).path
         self.server.last_auth_header = self.headers.get("Authorization")
+        if self.server.delay:
+            time.sleep(self.server.delay)
         if path.endswith("/desired-state"):
             self._send_json(200, self.server.desired_state_response)
         else:
@@ -72,6 +75,7 @@ class _StubCentralServer(http.server.HTTPServer):
         self.last_auth_header = None
         self.last_register_body = None
         self.last_report_body = None
+        self.delay = 0
 
     def set_register_response(self, payload):
         self.register_response = payload
@@ -129,3 +133,12 @@ def test_non_2xx_raises(stub_central_server):
     client = CentralClient(stub_central_server.url)
     with pytest.raises(CentralClientError):
         client.register("badtoken", "n1")
+
+
+def test_request_times_out_instead_of_hanging(stub_central_server):
+    stub_central_server.delay = 1
+    client = CentralClient(stub_central_server.url, node_id=42, node_secret="abc", timeout=0.2)
+    start = time.monotonic()
+    with pytest.raises(CentralClientError):
+        client.fetch_desired_state()
+    assert time.monotonic() - start < 1.0

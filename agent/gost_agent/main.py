@@ -39,6 +39,8 @@ DEFAULT_GOST_API_URL = "http://127.0.0.1:18080"
 # install/install.sh's embedded gost.service unit.
 DEFAULT_GOST_METRICS_URL = "http://127.0.0.1:9000"
 DEFAULT_POLL_INTERVAL_SECONDS = 5
+# Applies to every HTTP call the agent makes (central server and gost).
+DEFAULT_HTTP_TIMEOUT_SECONDS = 10
 
 
 def load_or_register(
@@ -275,8 +277,17 @@ def main() -> None:
         os.environ.get("GOST_AGENT_POLL_INTERVAL_SECONDS", DEFAULT_POLL_INTERVAL_SECONDS)
     )
 
-    central = load_or_register(config_path, central_url, token)
-    gost = GostClient(gost_api_url, metrics_base_url=gost_metrics_url)
+    timeout = float(
+        os.environ.get("GOST_AGENT_HTTP_TIMEOUT_SECONDS", DEFAULT_HTTP_TIMEOUT_SECONDS)
+    )
+
+    central = load_or_register(
+        config_path,
+        central_url,
+        token,
+        central_factory=lambda url: CentralClient(url, timeout=timeout),
+    )
+    gost = GostClient(gost_api_url, metrics_base_url=gost_metrics_url, timeout=timeout)
 
     run_loop(
         central,

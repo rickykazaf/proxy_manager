@@ -18,6 +18,11 @@ import json
 import urllib.error
 import urllib.request
 
+# The central server is reached over the public internet; without a
+# timeout a stalled connection would block the agent's loop forever (and
+# systemd only restarts the agent if it exits, not if it hangs).
+DEFAULT_TIMEOUT_SECONDS = 10.0
+
 
 class CentralClientError(Exception):
     """Raised when a central server API request fails (non-2xx or network error)."""
@@ -31,10 +36,12 @@ class CentralClient:
         base_url: str,
         node_id: int | None = None,
         node_secret: str | None = None,
+        timeout: float = DEFAULT_TIMEOUT_SECONDS,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.node_id = node_id
         self.node_secret = node_secret
+        self.timeout = timeout
 
     def register(self, token: str, name: str) -> tuple[int, str]:
         """Register this node with the central server using a single-use token.
@@ -75,7 +82,7 @@ class CentralClient:
             headers["Authorization"] = f"Bearer {self.node_secret}"
         request = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(request) as response:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 return response.read()
         except urllib.error.HTTPError as exc:
             raise CentralClientError(
@@ -84,4 +91,10 @@ class CentralClient:
         except urllib.error.URLError as exc:
             raise CentralClientError(
                 f"central server request {method} {path} failed: {exc.reason}"
+            ) from exc
+        except (TimeoutError, OSError) as exc:
+            # A timeout during response.read() surfaces as TimeoutError /
+            # OSError rather than URLError.
+            raise CentralClientError(
+                f"central server request {method} {path} failed: {exc}"
             ) from exc
