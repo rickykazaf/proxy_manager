@@ -41,3 +41,9 @@ def test_rules_api_requires_admin(client):
     node_id = register_node(client, "n1")[0]
     resp = client.get(f"/admin/api/nodes/{node_id}/rules")  # no cookie
     assert resp.status_code == 401
+
+
+def test_patch_nonexistent_rule_returns_404(client):
+    resp = client.patch("/admin/api/rules/99999", cookies=admin_cookie(client),
+                         json={"enabled": False})
+    assert resp.status_code == 404

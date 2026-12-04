@@ -87,6 +87,9 @@ def update_rule(
     _admin: str = Depends(require_admin_session),
 ) -> dict:
     conn = request.app.state.db_conn
+    if db.get_rule(conn, rule_id) is None:
+        raise HTTPException(status_code=404, detail="rule not found")
+
     fields = body.model_dump(exclude_unset=True)
     if "enabled" in fields:
         fields["enabled"] = int(fields["enabled"])
