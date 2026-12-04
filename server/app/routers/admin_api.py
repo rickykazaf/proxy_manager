@@ -67,6 +67,36 @@ class UpdateRuleRequest(BaseModel):
         return value
 
 
+def _reject_duplicate_port(conn, node_id: int, listen_port: int, exclude_rule_id=None) -> None:
+    clash = db.enabled_rule_with_port(conn, node_id, listen_port, exclude_rule_id)
+    if clash is not None:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"listen_port {listen_port} is already used by enabled rule "
+                f"{clash['id']} on node {node_id}"
+            ),
+        )
+
+
+@router.delete("/api/nodes/{node_id}", status_code=204)
+def delete_node(
+    node_id: int,
+    request: Request,
+    _admin: str = Depends(require_admin_session),
+) -> None:
+    """Delete a node, its rules and stats, and thereby revoke its secret.
+
+    The node's agent gets 401s from then on; the gost services already
+    running on that host keep running until it is uninstalled or
+    re-provisioned, but they are no longer served by get_proxies.
+    """
+    conn = request.app.state.db_conn
+    if not db.delete_node(conn, node_id):
+        raise HTTPException(status_code=404, detail="node not found")
+    request.app.state.cache.refresh()
+
+
 @router.post("/api/nodes/{node_id}/rules", status_code=201)
 def create_rule(
     node_id: int,
@@ -75,6 +105,9 @@ def create_rule(
     _admin: str = Depends(require_admin_session),
 ) -> dict:
     conn = request.app.state.db_conn
+    if db.get_node(conn, node_id) is None:
+        raise HTTPException(status_code=404, detail="node not found")
+    _reject_duplicate_port(conn, node_id, body.listen_port)
     rule_id = db.create_rule(
         conn,
         node_id,
@@ -106,12 +139,20 @@ def update_rule(
     _admin: str = Depends(require_admin_session),
 ) -> dict:
     conn = request.app.state.db_conn
-    if db.get_rule(conn, rule_id) is None:
+    existing = db.get_rule(conn, rule_id)
+    if existing is None:
         raise HTTPException(status_code=404, detail="rule not found")
 
     fields = body.model_dump(exclude_unset=True)
     if "enabled" in fields:
         fields["enabled"] = int(fields["enabled"])
+
+    # Same duplicate-port guard as create, applied to the rule's resulting
+    # state (changing its port, or re-enabling it onto a port taken since).
+    new_port = fields.get("listen_port", existing["listen_port"])
+    new_enabled = fields.get("enabled", existing["enabled"])
+    if new_port is not None and new_enabled:
+        _reject_duplicate_port(conn, existing["node_id"], new_port, exclude_rule_id=rule_id)
     if fields:
         db.update_rule(conn, rule_id, **fields)
     request.app.state.cache.refresh()

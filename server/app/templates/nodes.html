@@ -29,7 +29,13 @@
       <td>{{ node.ip_address }}</td>
       <td>{% if node.online %}<span class="online">online</span>{% else %}<span class="offline">offline</span>{% endif %}</td>
       <td class="muted">{{ node.last_seen_at or "never" }}</td>
-      <td><a href="/admin/nodes/{{ node.id }}">View rules</a></td>
+      <td>
+        <a href="/admin/nodes/{{ node.id }}">View rules</a>
+        <button hx-delete="/admin/api/nodes/{{ node.id }}"
+                hx-confirm="Delete node {{ node.name }} and all its rules? Its agent will be locked out (secret revoked)."
+                hx-swap="none"
+                hx-on::after-request="if(event.detail.successful) window.location.assign('/admin/nodes')">Delete</button>
+      </td>
     </tr>
     {% else %}
     <tr><td colspan="6" class="muted">No nodes registered yet.</td></tr>

@@ -122,6 +122,47 @@ def list_nodes(conn: sqlite3.Connection) -> list[dict]:
     return [dict(row) for row in cursor.fetchall()]
 
 
+def delete_node(conn: sqlite3.Connection, node_id: int) -> bool:
+    """Delete a node together with its rules and their stats.
+
+    The schema has no FOREIGN KEY/ON DELETE CASCADE (and SQLite would need
+    `PRAGMA foreign_keys=ON` for one to work), so the cascade is done
+    explicitly here, in one transaction. Deleting the row also revokes the
+    node's secret: `auth.verify_node_secret` fails for a missing node, so
+    the agent's every subsequent request gets a 401.
+
+    Returns False if the node did not exist.
+    """
+    with conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "DELETE FROM rule_stats WHERE rule_id IN (SELECT id FROM rules WHERE node_id = ?)",
+            (node_id,),
+        )
+        cursor.execute("DELETE FROM rules WHERE node_id = ?", (node_id,))
+        cursor.execute("DELETE FROM nodes WHERE id = ?", (node_id,))
+        return cursor.rowcount == 1
+
+
+def enabled_rule_with_port(
+    conn: sqlite3.Connection, node_id: int, listen_port: int, exclude_rule_id: int | None = None
+) -> dict | None:
+    """Return an enabled rule on `node_id` listening on `listen_port`, if any.
+
+    Two enabled rules on one node with the same listen port can't both run
+    in gost (the second add fails with "address in use"), so the admin API
+    rejects creating/updating into that state.
+    """
+    cursor = conn.cursor()
+    cursor.execute(
+        """SELECT * FROM rules
+           WHERE node_id = ? AND listen_port = ? AND enabled = 1 AND id != ?""",
+        (node_id, listen_port, exclude_rule_id if exclude_rule_id is not None else -1),
+    )
+    row = cursor.fetchone()
+    return dict(row) if row else None
+
+
 def touch_node_last_seen(conn: sqlite3.Connection, node_id: int, ts: str) -> None:
     """Update a node's last_seen_at timestamp."""
     cursor = conn.cursor()
