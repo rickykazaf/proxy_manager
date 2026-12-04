@@ -250,15 +250,58 @@ curl -H "X-Api-Key: <你的key>" http://<中控IP>:8000/api/get_proxies
 
 ---
 
-## 9. 升级注意事项
+## 9. 升级流程
 
 agent 和中控服务端要一起升级,不能只升级一边——新版服务端要求 agent 主动
 上报"这条规则是否真的在 gost 里跑起来了",老版本 agent 不会上报这个字段,
 会导致它管理的所有规则永远显示不了 live 状态。
 
-重新跑一遍装机脚本**不会**自动升级已经装好的旧版本 gost(脚本检测到
-`/usr/local/bin/gost` 已存在就跳过下载这一步)。要升级 gost 版本,得手动
-`systemctl stop gost`,替换二进制,再 `systemctl start gost`。
+### 9.1 更新中控服务器
+
+```bash
+cd proxy_manager
+git pull
+source .venv/bin/activate
+pip install -r server/requirements.txt   # 依赖有变化的话顺手装一下
+```
+
+**然后必须重启进程,改完代码不会自动生效:**
+
+```bash
+systemctl restart gpm-central      # 用 systemd 跑的情况
+# 前台跑的 uvicorn:Ctrl+C 再重新执行一次启动命令
+```
+
+> 节点装机用的 agent 代码包(`/install/agent-bundle.tar.gz`)是中控进程
+> **启动时**打包一次、缓存住的,不是每次请求都重新打包。`git pull` 之后
+> 不重启进程,新节点拿到的仍然是旧代码。
+
+### 9.2 更新节点
+
+**只更新 agent 代码**(最常见的情况,比如修了 agent 的某个 bug):不需要
+重新跑整个装机脚本,也不需要新 token:
+
+```bash
+curl -fsSL http://<中控地址>:8000/install/agent-bundle.tar.gz | tar -xzf - -C /opt/gost-agent
+systemctl restart gost-agent
+```
+
+**更新 gost 二进制本身**(比如换了 `install.sh` 里 `GOST_VERSION` 指向的
+版本):装机脚本检测到 `/usr/local/bin/gost` 已存在就会跳过下载,所以要
+手动换掉:
+
+```bash
+systemctl stop gost
+rm -f /usr/local/bin/gost
+# 去后台生成一个新 token(这台机器已经注册过,其实用不上,但脚本的参数是必填的)
+curl -fsSL http://<中控地址>:8000/install/install.sh | sudo bash -s -- \
+  --central-url http://<中控地址>:8000 --token <有效token>
+systemctl start gost
+```
+
+重新跑装机脚本不会把这台机器当成新节点——agent 本地已经存着自己的注册信息
+(`/etc/gost-agent/node.json`),会优先复用,不会重新注册、也不会在后台
+生成重复的节点记录。
 
 ---
 
