@@ -34,8 +34,8 @@ apt install -y git python3-venv python3-pip
 然后开始部署:
 
 ```bash
-git clone <你的仓库地址> gost-proxy-manager
-cd gost-proxy-manager
+git clone https://github.com/rickykazaf/proxy_manager.git
+cd proxy_manager
 
 python3 -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
