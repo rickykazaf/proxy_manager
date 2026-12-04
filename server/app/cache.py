@@ -1,0 +1,71 @@
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Callable
+
+from server.app import config, db
+
+
+@dataclass
+class CacheEntry:
+    rule_id: int
+    node_id: int
+    ip_address: str
+    listen_port: int
+    username_template: str
+    password_template: str
+
+
+class ProxyCache:
+    """In-memory cache of active proxy entries and valid API keys.
+
+    Periodically refreshed from SQLite so the high-QPS read path never
+    touches the database directly.
+    """
+
+    def __init__(self, db_path: str, now_fn: Callable[[], datetime] = datetime.utcnow):
+        self._db_path = db_path
+        self._now_fn = now_fn
+        self._conn = db.get_connection(db_path)
+        self._entries: list[CacheEntry] = []
+        self._apikeys: set[str] = set()
+
+    def refresh(self) -> None:
+        threshold = self._now_fn() - timedelta(seconds=config.ONLINE_THRESHOLD_SECONDS)
+        threshold_iso = threshold.isoformat()
+        cursor = self._conn.cursor()
+        cursor.execute(
+            """
+            SELECT rules.id AS rule_id,
+                   rules.node_id AS node_id,
+                   nodes.ip_address AS ip_address,
+                   rules.listen_port AS listen_port,
+                   rules.username_template AS username_template,
+                   rules.password_template AS password_template
+            FROM rules
+            JOIN nodes ON rules.node_id = nodes.id
+            WHERE rules.enabled = 1
+              AND nodes.last_seen_at IS NOT NULL
+              AND nodes.last_seen_at >= ?
+            """,
+            (threshold_iso,),
+        )
+        self._entries = [
+            CacheEntry(
+                rule_id=row["rule_id"],
+                node_id=row["node_id"],
+                ip_address=row["ip_address"],
+                listen_port=row["listen_port"],
+                username_template=row["username_template"],
+                password_template=row["password_template"],
+            )
+            for row in cursor.fetchall()
+        ]
+
+        cursor.execute("SELECT key FROM apikeys WHERE revoked = 0")
+        self._apikeys = {row["key"] for row in cursor.fetchall()}
+
+    def get_active_entries(self) -> list[CacheEntry]:
+        return self._entries
+
+    def get_valid_apikeys(self) -> set[str]:
+        return self._apikeys
