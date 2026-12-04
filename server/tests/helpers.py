@@ -18,13 +18,39 @@ def admin_cookie(client: TestClient) -> dict:
     Otherwise falls back to building a session token directly with
     `auth.create_session_token`, so tests written before Task 9 don't
     depend on its route existing.
+
+    Passes `follow_redirects=False`: a successful `/admin/login` responds
+    with a 303 redirect carrying the `Set-Cookie` header, so if the
+    client followed it automatically, `resp.cookies` on the *final*
+    (followed) response would come back empty -- the cookie only shows
+    up on the intermediate 303 in `resp.history`.
+
+    Also restores `client`'s own cookie jar to whatever it held *before*
+    this call, before returning: `TestClient`/`httpx` merge a response's
+    `Set-Cookie` into the client's persistent jar as a side effect of
+    processing it, even for a request made with `follow_redirects=False`.
+    Plenty of callers (e.g. `register_node`) invoke this helper on a
+    shared `client` and then hand its *return value* to a single
+    request's `cookies=` kwarg -- they don't expect logging in as a side
+    effect to silently authenticate that `client`'s later, deliberately
+    -unauthenticated requests (see `test_rules_api_requires_admin`).
+    Restoring the prior snapshot (rather than unconditionally deleting
+    the session cookie by name) also means this doesn't clobber a
+    *real*, already-logged-in session a caller had established on
+    `client` before calling this helper.
     """
+    cookie_jar_snapshot = dict(client.cookies)
     resp = client.post(
         "/admin/login",
         data={"username": "test-admin", "password": ADMIN_PASSWORD},
+        follow_redirects=False,
     )
     if resp.status_code != 404:
-        return dict(resp.cookies)
+        cookies = dict(resp.cookies)
+        client.cookies.clear()
+        for name, value in cookie_jar_snapshot.items():
+            client.cookies.set(name, value)
+        return cookies
 
     # Import fresh (not at module level): the `client` fixture reloads
     # `server.app.*` per test with test-specific env vars (e.g.

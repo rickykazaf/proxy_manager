@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Login - GPM Admin{% endblock %}
+{% block nav %}{% endblock %}
+{% block content %}
+<div class="card" style="max-width: 360px; margin: 3rem auto;">
+  <h1>GPM Admin Login</h1>
+  {% if error %}<p class="error">{{ error }}</p>{% endif %}
+  <form method="post" action="/admin/login">
+    <p>
+      <label>Username<br><input type="text" name="username" required autofocus></label>
+    </p>
+    <p>
+      <label>Password<br><input type="password" name="password" required></label>
+    </p>
+    <button type="submit">Log in</button>
+  </form>
+</div>
+{% endblock %}

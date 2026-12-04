@@ -4,7 +4,7 @@ from fastapi import FastAPI
 
 from server.app import config, db
 from server.app.cache import ProxyCache
-from server.app.routers import admin_api, node_api, public_api
+from server.app.routers import admin_api, dashboard, node_api, public_api
 
 app = FastAPI()
 
@@ -24,6 +24,7 @@ app.state.cache = cache
 
 app.include_router(node_api.router)
 app.include_router(admin_api.router)
+app.include_router(dashboard.router)
 app.include_router(public_api.router)
 
 

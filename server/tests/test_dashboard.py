@@ -1,0 +1,94 @@
+from server.tests.helpers import (
+    ADMIN_PASSWORD,
+    admin_cookie,
+    create_rule_direct,
+    register_node,
+)
+
+# NOTE: `conftest.py`'s `client` fixture sets `GPM_ADMIN_USERNAME=test-admin`
+# (not "admin"), so login attempts here use "test-admin" to match -- the
+# same username `helpers.admin_cookie()` already logs in with.
+ADMIN_USERNAME = "test-admin"
+
+
+def test_dashboard_redirects_unauthenticated(client):
+    resp = client.get("/admin/nodes", follow_redirects=False)
+    assert resp.status_code in (302, 303)
+    assert "/admin/login" in resp.headers["location"]
+
+
+def test_node_detail_redirects_unauthenticated(client):
+    resp = client.get("/admin/nodes/1", follow_redirects=False)
+    assert resp.status_code in (302, 303)
+    assert "/admin/login" in resp.headers["location"]
+
+
+def test_apikeys_redirects_unauthenticated(client):
+    resp = client.get("/admin/apikeys", follow_redirects=False)
+    assert resp.status_code in (302, 303)
+    assert "/admin/login" in resp.headers["location"]
+
+
+def test_admin_root_redirects_to_nodes(client):
+    resp = client.get("/admin/", follow_redirects=False)
+    assert resp.status_code in (302, 303)
+    assert "/admin/nodes" in resp.headers["location"]
+
+
+def test_login_sets_cookie_and_allows_access(client):
+    resp = client.post(
+        "/admin/login",
+        data={"username": ADMIN_USERNAME, "password": ADMIN_PASSWORD},
+        follow_redirects=False,
+    )
+    assert resp.status_code in (302, 303)
+    resp2 = client.get("/admin/nodes")
+    assert resp2.status_code == 200
+
+
+def test_login_wrong_password_rejected(client):
+    resp = client.post(
+        "/admin/login",
+        data={"username": ADMIN_USERNAME, "password": "wrong"},
+        follow_redirects=False,
+    )
+    assert resp.status_code not in (302, 303)
+    resp2 = client.get("/admin/nodes", follow_redirects=False)
+    assert resp2.status_code in (302, 303)
+
+
+def test_logout_clears_session(client):
+    client.post("/admin/login", data={"username": ADMIN_USERNAME, "password": ADMIN_PASSWORD})
+    client.get("/admin/logout")
+    resp = client.get("/admin/nodes", follow_redirects=False)
+    assert resp.status_code in (302, 303)
+
+
+def test_nodes_page_shows_new_token(client):
+    client.post("/admin/login", data={"username": ADMIN_USERNAME, "password": ADMIN_PASSWORD})
+    resp = client.post("/admin/nodes/add")
+    assert resp.status_code == 200
+    assert "token" in resp.text.lower()
+
+
+def test_node_detail_shows_created_rule(client):
+    client.post("/admin/login", data={"username": ADMIN_USERNAME, "password": ADMIN_PASSWORD})
+    node_id = register_node(client, "n1")[0]
+    create_rule_direct(client.app, node_id, 7878, "up.example.com", 10000, enabled=1)
+    resp = client.get(f"/admin/nodes/{node_id}")
+    assert resp.status_code == 200
+    assert "7878" in resp.text and "up.example.com" in resp.text
+
+
+def test_node_detail_404_for_unknown_node(client):
+    client.post("/admin/login", data={"username": ADMIN_USERNAME, "password": ADMIN_PASSWORD})
+    resp = client.get("/admin/nodes/99999")
+    assert resp.status_code == 404
+
+
+def test_apikeys_page_lists_keys(client):
+    client.post("/admin/login", data={"username": ADMIN_USERNAME, "password": ADMIN_PASSWORD})
+    client.post("/admin/api/apikeys", cookies=admin_cookie(client), json={"name": "demo"})
+    resp = client.get("/admin/apikeys")
+    assert resp.status_code == 200
+    assert "demo" in resp.text

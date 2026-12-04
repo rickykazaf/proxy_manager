@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}Nodes - GPM Admin{% endblock %}
+{% block content %}
+<h1>Nodes</h1>
+
+{% if new_token %}
+<div class="card">
+  <strong>New registration token created.</strong>
+  <p>Give this token to the new node's setup process. It expires at {{ new_token_expires }}.</p>
+  <p><code>token: {{ new_token }}</code></p>
+</div>
+{% endif %}
+
+<div class="card">
+  <form method="post" action="/admin/nodes/add">
+    <button type="submit">Add node (generate registration token)</button>
+  </form>
+</div>
+
+<table>
+  <thead>
+    <tr><th>ID</th><th>Name</th><th>IP address</th><th>Last seen</th><th></th></tr>
+  </thead>
+  <tbody>
+    {% for node in nodes %}
+    <tr>
+      <td>{{ node.id }}</td>
+      <td>{{ node.name }}</td>
+      <td>{{ node.ip_address }}</td>
+      <td>{{ node.last_seen_at or "never" }}</td>
+      <td><a href="/admin/nodes/{{ node.id }}">View rules</a></td>
+    </tr>
+    {% else %}
+    <tr><td colspan="5" class="muted">No nodes registered yet.</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endblock %}
