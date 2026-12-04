@@ -19,9 +19,20 @@
 #      /opt/gost-agent/gost_agent/main.py exists after extraction.
 #   5. Write /etc/gost-agent/env (mode 600) with the central URL and
 #      register-token as GOST_AGENT_* environment variables.
-#   6. Install the gost.service and gost-agent.service systemd units from
-#      templates/ (shipped alongside this script), reload systemd, and
-#      enable+start both services.
+#   6. Write the gost.service and gost-agent.service systemd units
+#      (content embedded below, kept in sync with install/templates/ in
+#      this repo -- see the comment on install_systemd_units), reload
+#      systemd, and enable+start both services.
+#
+# This script is designed to be fetched and run as a curl|bash
+# one-liner (see Task 15):
+#   curl -fsSL "${CENTRAL_URL}/install/install.sh" \
+#     | sudo bash -s -- --central-url "${CENTRAL_URL}" --token "${TOKEN}"
+# When run this way, install.sh's content is piped into bash's stdin --
+# there is no sibling templates/ directory on disk and no usable
+# ${BASH_SOURCE[0]} path. That's why the systemd unit content is
+# embedded directly in this script via heredocs rather than copied from
+# install/templates/*.service at runtime.
 #
 # NOTE: the gost v3 runtime API/metrics flag names used here
 # (-api/-metrics) are a best-effort guess, not yet verified against the
@@ -35,9 +46,6 @@
 # the Task 14 brief is still outstanding.
 
 set -euo pipefail
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-TEMPLATE_DIR="${SCRIPT_DIR}/templates"
 
 GOST_VERSION="${GOST_VERSION:-3.0.0}"
 GOST_TARBALL_URL="https://github.com/go-gost/gost/releases/download/v${GOST_VERSION}/gost_${GOST_VERSION}_linux_amd64.tar.gz"
@@ -121,6 +129,7 @@ install_missing_packages() {
   fi
 
   echo "installing missing packages: ${missing[*]}"
+  export DEBIAN_FRONTEND=noninteractive
   apt-get update -y
   apt-get install -y "${missing[@]}"
 }
@@ -144,6 +153,13 @@ install_gost() {
 }
 
 install_agent_bundle() {
+  # NOTE: intentionally not skip-if-present -- always re-fetches and
+  # re-extracts, overwriting any existing /opt/gost-agent contents. This
+  # is deliberate: there is no versioning signal yet to compare the
+  # installed bundle against the one the central server would serve, so
+  # "always take the latest" is the simplest correct behavior for both
+  # first install and re-running this script to pick up agent code
+  # updates. Revisit if/when the bundle gains a version marker.
   local tmp_file
   tmp_file="$(mktemp)"
   trap 'rm -f "${tmp_file}"' RETURN
@@ -169,9 +185,68 @@ EOF
   echo "wrote ${env_file} (mode 600)"
 }
 
+# The heredoc bodies below are embedded copies of
+# install/templates/gost.service and install/templates/gost-agent.service.
+# They must be kept byte-for-byte identical to those files -- the
+# templates are this repo's documented source of truth for what gets
+# installed, but install.sh cannot read them from disk at runtime,
+# since it is distributed as a curl|bash one-liner (see the header
+# comment above) with no sibling files available on the target host.
+# If you change one, change the other to match.
 install_systemd_units() {
-  install -m 0644 "${TEMPLATE_DIR}/gost.service" /etc/systemd/system/gost.service
-  install -m 0644 "${TEMPLATE_DIR}/gost-agent.service" /etc/systemd/system/gost-agent.service
+  cat > /etc/systemd/system/gost.service <<'EOF'
+[Unit]
+Description=gost port-forwarding engine (runtime API + metrics on loopback only)
+After=network.target
+Documentation=https://github.com/go-gost/gost
+
+[Service]
+Type=simple
+# -api and -metrics are bound to 127.0.0.1 only: the runtime API has no
+# authentication of its own, so it must never be reachable from outside
+# this host. The gost-agent process (running on the same host) is the
+# only intended caller. See agent/gost_agent/gost_client.py for the
+# documented caveat that the exact flag names/response shapes here are a
+# best-effort guess, not yet verified against the pinned gost release.
+ExecStart=/usr/local/bin/gost -api 127.0.0.1:18080 -metrics 127.0.0.1:9000
+Restart=always
+RestartSec=2
+# gost forwards to arbitrary target ports/hosts on behalf of rules created
+# via the dashboard, and listen ports may be <1024, so this unit runs as
+# root rather than a restricted service user. Revisit with
+# AmbientCapabilities=CAP_NET_BIND_SERVICE + a dedicated user if rules are
+# ever restricted to unprivileged ports only.
+User=root
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  chmod 0644 /etc/systemd/system/gost.service
+
+  cat > /etc/systemd/system/gost-agent.service <<'EOF'
+[Unit]
+Description=gost-agent node reconciliation daemon
+After=network.target gost.service
+Requires=gost.service
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/gost-agent/env
+WorkingDirectory=/opt/gost-agent
+# main.py is invoked as a plain script (per the install task's spec), so
+# the gost_agent package's parent directory (/opt/gost-agent) must be put
+# on PYTHONPATH explicitly for `from gost_agent.X import Y` to resolve --
+# otherwise only /opt/gost-agent/gost_agent itself would be on sys.path.
+Environment=PYTHONPATH=/opt/gost-agent
+ExecStart=/usr/bin/python3 /opt/gost-agent/gost_agent/main.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  chmod 0644 /etc/systemd/system/gost-agent.service
+
   systemctl daemon-reload
   systemctl enable --now gost.service gost-agent.service
   echo "gost.service and gost-agent.service enabled and started"
