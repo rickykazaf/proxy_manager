@@ -53,18 +53,30 @@ class FakeGost:
         self.services = []
         self.added = []
         self.removed = []
+        self.calls = []  # ("add"|"remove", name) in call order
         self.metrics = {}
+        self.fail_add_names = set()
+        self.fail_remove_names = set()
+        self.fail_metrics = False
 
     def list_services(self):
         return self.services
 
     def add_service(self, name, listen_port, target_host, target_port):
+        self.calls.append(("add", name))
+        if name in self.fail_add_names:
+            raise RuntimeError(f"simulated add failure for {name}")
         self.added.append((name, listen_port, target_host, target_port))
 
     def remove_service(self, name):
+        self.calls.append(("remove", name))
+        if name in self.fail_remove_names:
+            raise RuntimeError(f"simulated remove failure for {name}")
         self.removed.append(name)
 
     def get_metrics(self):
+        if self.fail_metrics:
+            raise RuntimeError("simulated metrics failure")
         return self.metrics
 
 
@@ -97,10 +109,70 @@ def test_run_once_adds_and_removes_and_reports(fake_central, fake_gost):
     fake_central.desired_state = [{"rule_id": 1, "listen_port": 7878, "target_host": "up", "target_port": 1}]
     fake_gost.services = [{"name": "rule-2"}]
     summary = run_once(fake_central, fake_gost)
-    assert summary == {"added": 1, "removed": 1}
+    assert summary == {"added": 1, "removed": 1, "failed": 0}
     assert fake_gost.added == [("rule-1", 7878, "up", 1)]
     assert fake_gost.removed == ["rule-2"]
     assert fake_central.reported is True
+
+
+def _rule(rule_id, port):
+    return {"rule_id": rule_id, "listen_port": port, "target_host": "up", "target_port": 1}
+
+
+def _by_id(stats):
+    return {entry["rule_id"]: entry for entry in stats}
+
+
+def test_run_once_removes_before_adding(fake_central, fake_gost):
+    fake_central.desired_state = [_rule(1, 7878)]
+    fake_gost.services = [{"name": "rule-2"}]
+    run_once(fake_central, fake_gost)
+    assert fake_gost.calls == [("remove", "rule-2"), ("add", "rule-1")]
+
+
+def test_run_once_one_failed_add_does_not_block_others(fake_central, fake_gost):
+    fake_central.desired_state = [_rule(1, 7001), _rule(2, 7002), _rule(3, 7003)]
+    fake_gost.services = [{"name": "rule-9"}]
+    fake_gost.fail_add_names = {"rule-1"}
+    fake_gost.fail_remove_names = {"rule-9"}
+    summary = run_once(fake_central, fake_gost)
+    assert summary == {"added": 2, "removed": 0, "failed": 2}
+    assert [a[0] for a in fake_gost.added] == ["rule-2", "rule-3"]
+    assert fake_central.reported is True
+
+
+def test_run_once_reports_applied_only_for_confirmed_rules(fake_central, fake_gost):
+    fake_central.desired_state = [_rule(1, 7001), _rule(2, 7002), _rule(3, 7003)]
+    # rule-3 already running (bare-name entries carry no config, so they
+    # are treated as matching -- see reconciler); rule-1 add fails.
+    fake_gost.services = [{"name": "rule-3"}]
+    fake_gost.fail_add_names = {"rule-1"}
+    run_once(fake_central, fake_gost)
+    stats = _by_id(fake_central.reported_stats)
+    assert stats[1]["applied"] is False
+    assert stats[2]["applied"] is True
+    assert stats[3]["applied"] is True
+    assert (stats[2]["listen_port"], stats[2]["target_host"], stats[2]["target_port"]) == (7002, "up", 1)
+
+
+def test_run_once_still_reports_applied_when_metrics_fail(fake_central, fake_gost):
+    fake_central.desired_state = [_rule(1, 7001)]
+    fake_gost.fail_metrics = True
+    run_once(fake_central, fake_gost)
+    entry = fake_central.reported_stats[0]
+    assert entry["applied"] is True
+    # No fresh counters -> omitted, so the server keeps its stored stats.
+    assert "bytes_in" not in entry and "rate_bps" not in entry
+
+
+def test_run_once_does_not_report_when_gost_unreachable(fake_central, fake_gost):
+    def boom():
+        raise RuntimeError("gost down")
+    fake_central.desired_state = [_rule(1, 7001)]
+    fake_gost.list_services = boom
+    with pytest.raises(RuntimeError):
+        run_once(fake_central, fake_gost)
+    assert fake_central.reported is False
 
 
 def test_run_loop_survives_iteration_failure(fake_central, fake_gost):

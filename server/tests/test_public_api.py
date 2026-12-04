@@ -2,6 +2,7 @@ import re
 
 from server.tests.helpers import (
     age_node_past_threshold,
+    confirm_rule_direct,
     create_apikey_direct,
     create_rule_direct,
     register_node,
@@ -26,7 +27,8 @@ def test_get_proxies_excludes_offline_node(client):
     node_id, _ = register_node(client, "n1")
     # node never reports again -> last_seen_at stays at registration time,
     # test advances the cache's now_fn past ONLINE_THRESHOLD_SECONDS
-    create_rule_direct(client.app, node_id, 7878, "up.example.com", 10000, enabled=1)
+    rule_id = create_rule_direct(client.app, node_id, 7878, "up.example.com", 10000, enabled=1)
+    confirm_rule_direct(client.app, rule_id)
     age_node_past_threshold(client.app, node_id)
     client.app.state.cache.refresh()
     resp = client.get("/api/get_proxies", headers={"X-Api-Key": key})
@@ -36,8 +38,9 @@ def test_get_proxies_excludes_offline_node(client):
 def test_get_proxies_returns_expected_shape(client):
     key = create_apikey_direct(client.app, "demo")
     node_id, _ = register_node(client, "n1")
-    create_rule_direct(client.app, node_id, 7878, "up.example.com", 10000,
-                        username_template="u", password_template="p", enabled=1)
+    rule_id = create_rule_direct(client.app, node_id, 7878, "up.example.com", 10000,
+                                 username_template="u", password_template="p", enabled=1)
+    confirm_rule_direct(client.app, rule_id)
     client.app.state.cache.refresh()
     resp = client.get("/api/get_proxies", headers={"X-Api-Key": key})
     assert resp.status_code == 200
@@ -47,8 +50,10 @@ def test_get_proxies_returns_expected_shape(client):
 def test_get_proxies_renders_placeholder_fresh_each_call(client):
     key = create_apikey_direct(client.app, "demo")
     node_id, _ = register_node(client, "n1")
-    create_rule_direct(client.app, node_id, 7878, "up.example.com", 10000,
-                        username_template="user_{session}", password_template="p", enabled=1)
+    rule_id = create_rule_direct(client.app, node_id, 7878, "up.example.com", 10000,
+                                 username_template="user_{session}", password_template="p",
+                                 enabled=1)
+    confirm_rule_direct(client.app, rule_id)
     client.app.state.cache.refresh()
     results = {client.get("/api/get_proxies", headers={"X-Api-Key": key}).json()["proxy"]
                for _ in range(10)}

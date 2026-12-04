@@ -141,13 +141,25 @@ class StubGost:
         self.services: list[dict] = []
         self.added: list[tuple] = []
         self.removed: list[str] = []
+        # Names whose add_service call should fail (e.g. port in use).
+        self.fail_add_names: set[str] = set()
 
     def list_services(self) -> list[dict]:
         return self.services
 
     def add_service(self, name, listen_port, target_host, target_port) -> None:
+        if name in self.fail_add_names:
+            raise RuntimeError(f"simulated gost add failure for {name}")
         self.added.append((name, listen_port, target_host, target_port))
-        self.services.append({"name": name})
+        # Mirror the real gost ServiceConfig shape `list_services` returns.
+        self.services.append({
+            "name": name,
+            "addr": f":{listen_port}",
+            "handler": {"type": "tcp"},
+            "listener": {"type": "tcp"},
+            "forwarder": {"nodes": [{"name": f"{name}-target",
+                                     "addr": f"{target_host}:{target_port}"}]},
+        })
 
     def remove_service(self, name) -> None:
         self.removed.append(name)
@@ -263,20 +275,15 @@ def test_full_lifecycle(live_server, stub_gost):
     assert "id" in rule
 
     summary = run_once(central, stub_gost)
-    assert summary == {"added": 1, "removed": 0}
+    assert summary == {"added": 1, "removed": 0, "failed": 0}
     assert stub_gost.added == [(f"rule-{rule['id']}", 7878, "up.example.com", 10000)]
 
-    # The rule is already visible to get_proxies at this point: the
-    # `POST /admin/api/nodes/{id}/rules` call made inside
-    # `admin.create_rule()` above is handled by `admin_api.create_rule`,
-    # which calls `request.app.state.cache.refresh()` synchronously
-    # before returning -- it's that inline refresh, not the background
-    # cache-refresh loop, that makes the change visible. This sleep is
-    # just a defensive timing margin (not a wait on the background loop)
-    # in case that synchronous-refresh behavior ever changes; it's
-    # deliberately not calling `cache.refresh()` from the test itself,
-    # so whatever mechanism applies, it's exercised via real HTTP against
-    # real production code either way.
+    # The rule only becomes servable once the agent's `/report` (sent at
+    # the end of `run_once` above) has confirmed it `applied` -- creating
+    # the rule alone is not enough. `/report` does not refresh the cache
+    # inline, so this sleep waits for the background cache-refresh loop
+    # (GPM_CACHE_REFRESH_SECONDS=1 in this fixture) to pick the
+    # confirmation up.
     time.sleep(2.0)
     resp = requests.get(f"{base_url}/api/get_proxies", headers={"X-Api-Key": key})
     assert resp.status_code == 200
@@ -285,7 +292,7 @@ def test_full_lifecycle(live_server, stub_gost):
 
     admin.delete_rule(rule["id"])
     summary2 = run_once(central, stub_gost)
-    assert summary2 == {"added": 0, "removed": 1}
+    assert summary2 == {"added": 0, "removed": 1, "failed": 0}
     assert stub_gost.removed == [f"rule-{rule['id']}"]
 
     # Same as above: `admin_api.delete_rule` also calls `cache.refresh()`
@@ -295,3 +302,36 @@ def test_full_lifecycle(live_server, stub_gost):
     time.sleep(2.0)
     resp2 = requests.get(f"{base_url}/api/get_proxies", headers={"X-Api-Key": key})
     assert resp2.status_code == 503
+
+
+def test_rule_whose_gost_add_fails_is_never_served(live_server, stub_gost):
+    """A node that is polling and reporting normally (so it is "online"),
+    but whose gost `add_service` call fails for one rule, must NOT have
+    that rule handed out by `get_proxies` -- while its other, successfully
+    applied rule is served. Exercised over real HTTP end to end.
+    """
+    base_url = live_server.url
+    admin = AdminHttpHelper(base_url)
+    admin.login()
+    key = admin.create_apikey("demo")["key"]
+    token = admin.create_register_token()["token"]
+
+    central = CentralClient(base_url)
+    node_id, _ = central.register(token, "n1")
+
+    good = admin.create_rule(node_id, 7001, "up.example.com", 10000, "u", "p")
+    bad = admin.create_rule(node_id, 7002, "up.example.com", 10001, "u", "p")
+    stub_gost.fail_add_names = {f"rule-{bad['id']}"}
+
+    # Two cycles: the failure persists, and the node keeps reporting (so it
+    # stays online) the whole time.
+    for _ in range(2):
+        summary = run_once(central, stub_gost)
+        assert summary["failed"] == 1
+    time.sleep(2.0)  # let the background cache refresh pick up the reports
+
+    proxies = {
+        requests.get(f"{base_url}/api/get_proxies", headers={"X-Api-Key": key}).json()["proxy"]
+        for _ in range(10)
+    }
+    assert {p.rsplit(":", 1)[1] for p in proxies} == {"7001"}, proxies

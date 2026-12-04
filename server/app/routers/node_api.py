@@ -27,9 +27,10 @@ def register_node(body: RegisterRequest, request: Request) -> dict:
     node_id = db.create_node(conn, body.name, ip_address, node_secret)
 
     # A node that just successfully registered has, by definition, just been
-    # seen: stamp it online immediately so it's visible to get_proxies right
-    # away, rather than leaving it invisible until its first /desired-state
-    # poll (up to one polling interval later).
+    # seen: stamp it online immediately so the dashboard shows it as online
+    # right away. (This alone never makes any of its rules servable --
+    # `get_proxies` additionally requires a per-rule `confirmed_at` that only
+    # the agent's `/report` can set; see `ProxyCache.refresh`.)
     db.touch_node_last_seen(conn, node_id, now)
 
     return {"node_id": node_id, "node_secret": node_secret}
@@ -53,11 +54,31 @@ def require_node_secret(node_id: int, request: Request) -> None:
 
 
 class RuleStatEntry(BaseModel):
+    """One rule's status as observed by the node agent in one cycle.
+
+    `applied` is the agent's claim that this rule's gost service is
+    running *right now* with exactly `listen_port`/`target_host`/
+    `target_port` (it was already present and matched, or the agent's
+    `add_service` call for it just succeeded). Only an `applied=True`
+    entry whose config matches the rule's current DB row refreshes the
+    rule's `confirmed_at` -- which is what makes it servable via
+    `get_proxies` (see `ProxyCache.refresh`). Defaults to False so a
+    report that doesn't say anything about it never makes a rule live.
+
+    The traffic counters are optional: `None` means "no fresh metrics this
+    cycle" (e.g. gost's metrics endpoint failed) and leaves the stored
+    stats untouched rather than overwriting them with zeros.
+    """
+
     rule_id: int
-    bytes_in: int
-    bytes_out: int
-    conn_count: int
-    rate_bps: float
+    bytes_in: int | None = None
+    bytes_out: int | None = None
+    conn_count: int | None = None
+    rate_bps: float | None = None
+    applied: bool = False
+    listen_port: int | None = None
+    target_host: str | None = None
+    target_port: int | None = None
 
 
 class ReportRequest(BaseModel):
@@ -69,11 +90,12 @@ def get_desired_state(
     node_id: int, request: Request, _auth: None = Depends(require_node_secret)
 ) -> dict:
     conn = request.app.state.db_conn
-    now = datetime.utcnow().isoformat()
 
-    # Heartbeat: the node polling for its desired state counts as "seen".
-    db.touch_node_last_seen(conn, node_id, now)
-
+    # Deliberately NOT a heartbeat: the agent polls this *before* it has
+    # talked to gost in a cycle, so "polled recently" says nothing about
+    # whether any forwarding actually works. `last_seen_at` is only
+    # touched from `/report`, which the agent sends after it has applied
+    # (or failed to apply) changes and scraped gost.
     rules = db.list_rules(conn, node_id=node_id)
     enabled_rules = [r for r in rules if r["enabled"] == 1]
 
@@ -100,10 +122,39 @@ def report_node_stats(
     conn = request.app.state.db_conn
     now = datetime.utcnow().isoformat()
 
-    for entry in body.rule_stats:
-        db.update_rule_stats(
-            conn, entry.rule_id, entry.bytes_in, entry.bytes_out, entry.conn_count, entry.rate_bps, now
-        )
+    own_rule_ids = {r["id"] for r in db.list_rules(conn, node_id=node_id)}
 
-    # Heartbeat: reporting stats counts as "seen", too.
+    for entry in body.rule_stats:
+        # A node may only report on (and confirm) its own rules.
+        if entry.rule_id not in own_rule_ids:
+            continue
+
+        if None not in (entry.bytes_in, entry.bytes_out, entry.conn_count, entry.rate_bps):
+            db.update_rule_stats(
+                conn,
+                entry.rule_id,
+                entry.bytes_in,
+                entry.bytes_out,
+                entry.conn_count,
+                entry.rate_bps,
+                now,
+            )
+
+        if entry.applied and None not in (
+            entry.listen_port, entry.target_host, entry.target_port
+        ):
+            db.confirm_rule_applied(
+                conn,
+                node_id,
+                entry.rule_id,
+                entry.listen_port,
+                entry.target_host,
+                entry.target_port,
+                now,
+            )
+
+    # Heartbeat: the agent only reports after a cycle in which it reached
+    # gost (listing services is a prerequisite for building the report),
+    # so this is evidence the agent *and* gost are alive -- unlike the
+    # /desired-state poll, which happens before gost is contacted.
     db.touch_node_last_seen(conn, node_id, now)

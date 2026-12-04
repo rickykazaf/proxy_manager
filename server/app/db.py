@@ -53,9 +53,21 @@ def init_db(conn: sqlite3.Connection) -> None:
             username_template TEXT,
             password_template TEXT,
             enabled INTEGER DEFAULT 1,
-            created_at TEXT
+            created_at TEXT,
+            confirmed_at TEXT
         )
     """)
+
+    # `confirmed_at`: when this rule's node agent last reported that the
+    # rule's gost service is actually running with the rule's CURRENT
+    # config (see `confirm_rule_applied`). `ProxyCache` only serves rules
+    # with a recent confirmation, so a rule whose gost `add_service`
+    # failed (or that was never applied at all) is never handed out by
+    # `get_proxies`. Added after the initial schema shipped, so migrate
+    # older databases in place.
+    rule_columns = {row[1] for row in cursor.execute("PRAGMA table_info(rules)")}
+    if "confirmed_at" not in rule_columns:
+        cursor.execute("ALTER TABLE rules ADD COLUMN confirmed_at TEXT")
 
     # Create apikeys table
     cursor.execute("""
@@ -172,18 +184,63 @@ def create_rule(
     return cursor.lastrowid
 
 
+# Changing any of these means whatever the agent previously confirmed as
+# running no longer matches the rule, so the confirmation must be dropped
+# until the agent re-applies and re-confirms the new config.
+_CONFIRMATION_SENSITIVE_FIELDS = ("listen_port", "target_host", "target_port", "enabled")
+
+
 def update_rule(conn: sqlite3.Connection, rule_id: int, **fields) -> None:
-    """Update a rule with the given fields."""
+    """Update a rule with the given fields.
+
+    If the update actually changes the rule's listen port, target, or
+    enabled flag, its `confirmed_at` is cleared so `get_proxies` stops
+    serving it until the node agent confirms the new config is live.
+    """
     if not fields:
         return
 
     cursor = conn.cursor()
+    existing = get_rule(conn, rule_id)
+    if existing is not None and any(
+        key in fields and fields[key] != existing[key]
+        for key in _CONFIRMATION_SENSITIVE_FIELDS
+    ):
+        fields = {**fields, "confirmed_at": None}
     # Build the SET clause dynamically
     set_clause = ", ".join(f"{key} = ?" for key in fields.keys())
     values = list(fields.values()) + [rule_id]
 
     cursor.execute(f"UPDATE rules SET {set_clause} WHERE id = ?", values)
     conn.commit()
+
+
+def confirm_rule_applied(
+    conn: sqlite3.Connection,
+    node_id: int,
+    rule_id: int,
+    listen_port: int,
+    target_host: str,
+    target_port: int,
+    ts: str,
+) -> bool:
+    """Record that `node_id`'s agent confirmed `rule_id` is running in gost.
+
+    Only takes effect if the rule belongs to `node_id`, is enabled, and the
+    agent-reported config matches the rule's *current* config -- so a
+    confirmation for a stale config (e.g. the agent applied the old port
+    just before an admin PATCHed it) can't mark the new config as live.
+    Returns True if the confirmation was recorded.
+    """
+    cursor = conn.cursor()
+    cursor.execute(
+        """UPDATE rules SET confirmed_at = ?
+           WHERE id = ? AND node_id = ? AND enabled = 1
+             AND listen_port = ? AND target_host = ? AND target_port = ?""",
+        (ts, rule_id, node_id, listen_port, target_host, target_port),
+    )
+    conn.commit()
+    return cursor.rowcount == 1
 
 
 def delete_rule(conn: sqlite3.Connection, rule_id: int) -> None:

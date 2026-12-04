@@ -6,6 +6,21 @@ from typing import Callable
 from server.app import config, db
 
 
+def online_threshold_iso(now: datetime) -> str:
+    """ISO timestamp before which a heartbeat/confirmation counts as stale.
+
+    Shared by `ProxyCache` (what `get_proxies` serves) and the dashboard's
+    online/offline label so the two can never disagree about what
+    "online" means.
+    """
+    return (now - timedelta(seconds=config.ONLINE_THRESHOLD_SECONDS)).isoformat()
+
+
+def is_recent(ts: str | None, now: datetime) -> bool:
+    """True if ISO timestamp `ts` is within `ONLINE_THRESHOLD_SECONDS` of `now`."""
+    return ts is not None and ts >= online_threshold_iso(now)
+
+
 @dataclass
 class CacheEntry:
     rule_id: int
@@ -32,8 +47,7 @@ class ProxyCache:
         self._apikeys: set[str] = set()
 
     def refresh(self) -> None:
-        threshold = self._now_fn() - timedelta(seconds=config.ONLINE_THRESHOLD_SECONDS)
-        threshold_iso = threshold.isoformat()
+        threshold_iso = online_threshold_iso(self._now_fn())
         with self._lock:
             cursor = self._conn.cursor()
             cursor.execute(
@@ -49,8 +63,14 @@ class ProxyCache:
                 WHERE rules.enabled = 1
                   AND nodes.last_seen_at IS NOT NULL
                   AND nodes.last_seen_at >= ?
+                  -- Per-rule evidence the agent actually has this rule
+                  -- running in gost with its current config (set only by
+                  -- /report, cleared on config change) -- a node merely
+                  -- being alive is not enough to serve its rules.
+                  AND rules.confirmed_at IS NOT NULL
+                  AND rules.confirmed_at >= ?
                 """,
-                (threshold_iso,),
+                (threshold_iso, threshold_iso),
             )
             entries = [
                 CacheEntry(

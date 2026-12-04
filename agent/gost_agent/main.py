@@ -90,51 +90,97 @@ def load_or_register(
 def run_once(central: CentralClient, gost: GostClient) -> dict:
     """Run a single reconcile-and-report cycle.
 
-    Returns ``{"added": int, "removed": int}`` describing the actions
-    applied this cycle.
+    Order matters and is deliberate:
+
+    1. Fetch desired state, list what gost is actually running. If either
+       fails, the whole cycle aborts with no report -- and since the
+       server only heartbeats a node from ``/report``, a node whose gost
+       is unreachable goes offline instead of looking healthy.
+    2. Apply REMOVALS FIRST, then additions, so a port freed by a removed
+       (or about-to-be-replaced) service is available to the service that
+       needs it in the same cycle.
+    3. Each ``remove_service``/``add_service`` call gets its own
+       try/except: one rule's failure is logged and recorded but never
+       blocks the other rules' changes in the same cycle.
+    4. Report every desired rule with ``applied`` = whether its gost
+       service is confirmed running with exactly this config right now
+       (already present and matching at list time, or its add just
+       succeeded). The server only serves rules with a recent
+       ``applied`` confirmation via ``get_proxies``.
+
+    Returns ``{"added": int, "removed": int, "failed": int}`` counting the
+    successful adds/removes and the failed calls of either kind.
     """
     desired_rules = central.fetch_desired_state()
     current_services = gost.list_services()
     to_add, to_remove = compute_actions(desired_rules, current_services)
 
-    for rule in to_add:
-        gost.add_service(
-            service_name_for_rule(rule["rule_id"]),
-            rule["listen_port"],
-            rule["target_host"],
-            rule["target_port"],
-        )
+    failed = 0
+    removed = 0
     for name in to_remove:
-        gost.remove_service(name)
+        try:
+            gost.remove_service(name)
+            removed += 1
+        except Exception:  # noqa: BLE001 - isolate per-service failures
+            failed += 1
+            logger.exception("gost-agent: failed to remove gost service %s", name)
 
-    metrics = gost.get_metrics()
+    to_add_ids = {rule["rule_id"] for rule in to_add}
+    added_ids: set[int] = set()
+    for rule in to_add:
+        name = service_name_for_rule(rule["rule_id"])
+        try:
+            gost.add_service(
+                name, rule["listen_port"], rule["target_host"], rule["target_port"]
+            )
+            added_ids.add(rule["rule_id"])
+        except Exception:  # noqa: BLE001 - isolate per-rule failures
+            failed += 1
+            logger.exception("gost-agent: failed to add gost service %s", name)
+
+    # Services gost reported at list time that we did not just remove.
+    # (`compute_actions` only leaves a desired rule out of `to_add` when a
+    # same-named service already exists and matches its config.)
+    running_names = {s.get("name") for s in current_services} - set(to_remove)
+
+    def _applied(rule: dict) -> bool:
+        rule_id = rule["rule_id"]
+        if rule_id in to_add_ids:
+            return rule_id in added_ids
+        return service_name_for_rule(rule_id) in running_names
+
+    try:
+        metrics: dict | None = gost.get_metrics()
+    except Exception:  # noqa: BLE001 - metrics are best-effort
+        # Still report `applied` status (forwarding may be fine even if
+        # the separate metrics listener is broken); `None` counters tell
+        # the server to keep its previously stored stats.
+        logger.exception("gost-agent: failed to scrape gost metrics")
+        metrics = None
+
     rule_stats = []
     for rule in desired_rules:
-        service_name = service_name_for_rule(rule["rule_id"])
-        stats = metrics.get(service_name, {})
-        rule_stats.append(
-            {
-                "rule_id": rule["rule_id"],
-                "bytes_in": stats.get("bytes_in", 0),
-                "bytes_out": stats.get("bytes_out", 0),
-                "conn_count": stats.get("conn_count", 0),
-                # `gost.get_metrics()` only exposes cumulative counters, not
-                # a rate, and this loop doesn't track previous-cycle byte
-                # counts to derive one itself -- so there's no real value to
-                # report yet. Still required: the central server's
-                # `/api/nodes/{id}/report` request model (`RuleStatEntry` in
-                # `server/app/routers/node_api.py`) declares `rate_bps` as a
-                # required field, and omitting it here caused a real 422 at
-                # the real HTTP boundary (caught by
-                # `server/tests/test_integration_e2e.py`, which is the only
-                # test that exercises this client against that real model
-                # instead of a hand-written fake on one side or the other).
-                "rate_bps": 0.0,
-            }
-        )
+        entry = {
+            "rule_id": rule["rule_id"],
+            "applied": _applied(rule),
+            "listen_port": rule["listen_port"],
+            "target_host": rule["target_host"],
+            "target_port": rule["target_port"],
+        }
+        if metrics is not None:
+            stats = metrics.get(service_name_for_rule(rule["rule_id"]), {})
+            entry.update(
+                {
+                    "bytes_in": stats.get("bytes_in", 0),
+                    "bytes_out": stats.get("bytes_out", 0),
+                    "conn_count": stats.get("conn_count", 0),
+                    "rate_bps": 0.0,
+                }
+            )
+        rule_stats.append(entry)
     central.report(rule_stats)
 
-    return {"added": len(to_add), "removed": len(to_remove)}
+    return {"added": len(added_ids), "removed": removed, "failed": failed}
 
 
 def run_loop(

@@ -144,6 +144,22 @@ def revoke_apikey_direct(app, key: str) -> None:
     db.revoke_apikey(conn, key)
 
 
+def confirm_rule_direct(app, rule_id: int) -> None:
+    """Mark a rule as confirmed-running "now", as if its node agent had
+    just reported it `applied` via `/report`, bypassing any API.
+
+    `ProxyCache` only serves rules with a recent `confirmed_at`, so tests
+    that want a rule visible to `get_proxies` without driving a real
+    agent report must call this (then `app.state.cache.refresh()`).
+    """
+    conn = app.state.db_conn
+    conn.execute(
+        "UPDATE rules SET confirmed_at = ? WHERE id = ?",
+        (datetime.utcnow().isoformat(), rule_id),
+    )
+    conn.commit()
+
+
 def age_node_past_threshold(app, node_id: int) -> None:
     """Set a node's `last_seen_at` to a timestamp older than
     `config.ONLINE_THRESHOLD_SECONDS` before the real current time, so the
