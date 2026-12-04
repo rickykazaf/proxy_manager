@@ -19,7 +19,7 @@
 
 <table>
   <thead>
-    <tr><th>ID</th><th>Name</th><th>IP address</th><th>Last seen</th><th></th></tr>
+    <tr><th>ID</th><th>Name</th><th>IP address</th><th>Status</th><th>Last seen (UTC)</th><th></th></tr>
   </thead>
   <tbody>
     {% for node in nodes %}
@@ -27,11 +27,12 @@
       <td>{{ node.id }}</td>
       <td>{{ node.name }}</td>
       <td>{{ node.ip_address }}</td>
-      <td>{{ node.last_seen_at or "never" }}</td>
+      <td>{% if node.online %}<span class="online">online</span>{% else %}<span class="offline">offline</span>{% endif %}</td>
+      <td class="muted">{{ node.last_seen_at or "never" }}</td>
       <td><a href="/admin/nodes/{{ node.id }}">View rules</a></td>
     </tr>
     {% else %}
-    <tr><td colspan="5" class="muted">No nodes registered yet.</td></tr>
+    <tr><td colspan="6" class="muted">No nodes registered yet.</td></tr>
     {% endfor %}
   </tbody>
 </table>

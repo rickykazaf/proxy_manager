@@ -87,7 +87,53 @@ def load_or_register(
     return client
 
 
-def run_once(central: CentralClient, gost: GostClient) -> dict:
+class RateTracker:
+    """Derives per-rule throughput from gost's cumulative byte counters.
+
+    gost only exposes cumulative ``*_bytes_total`` counters, so the rate is
+    ``(total_now - total_prev) * 8 / seconds_elapsed`` between two
+    consecutive cycles, in BITS per second (matching the ``rate_bps``
+    name), counting input + output together.
+
+    State is in-memory only: the agent is a long-running process, and the
+    cost of not persisting it is a single 0.0 sample for each rule on the
+    first cycle after an agent restart.
+    """
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._prev: dict[int, tuple[int, float]] = {}
+
+    def rate_bps(self, rule_id: int, bytes_in: int, bytes_out: int) -> float:
+        now = self._clock()
+        total = bytes_in + bytes_out
+        prev = self._prev.get(rule_id)
+        self._prev[rule_id] = (total, now)
+        if prev is None:
+            # First sample for this rule (first cycle after agent start, or
+            # a newly added rule): no previous counter to diff against.
+            return 0.0
+        prev_total, prev_time = prev
+        elapsed = now - prev_time
+        delta = total - prev_total
+        if elapsed <= 0 or delta < 0:
+            # delta < 0: the counter went backwards, i.e. gost restarted
+            # (or the service was re-created) and its counters reset.
+            return 0.0
+        return delta * 8 / elapsed
+
+    def forget_except(self, rule_ids: set[int]) -> None:
+        """Drop state for rules that are no longer desired."""
+        for rule_id in list(self._prev):
+            if rule_id not in rule_ids:
+                del self._prev[rule_id]
+
+
+def run_once(
+    central: CentralClient,
+    gost: GostClient,
+    rate_tracker: RateTracker | None = None,
+) -> dict:
     """Run a single reconcile-and-report cycle.
 
     Order matters and is deliberate:
@@ -108,9 +154,15 @@ def run_once(central: CentralClient, gost: GostClient) -> dict:
        succeeded). The server only serves rules with a recent
        ``applied`` confirmation via ``get_proxies``.
 
+    ``rate_tracker`` carries previous-cycle counters so a real ``rate_bps``
+    can be reported; ``run_loop`` passes one long-lived tracker. Without
+    one (a fresh tracker per call), every rate is the first-sample 0.0.
+
     Returns ``{"added": int, "removed": int, "failed": int}`` counting the
     successful adds/removes and the failed calls of either kind.
     """
+    if rate_tracker is None:
+        rate_tracker = RateTracker()
     desired_rules = central.fetch_desired_state()
     current_services = gost.list_services()
     to_add, to_remove = compute_actions(desired_rules, current_services)
@@ -169,15 +221,18 @@ def run_once(central: CentralClient, gost: GostClient) -> dict:
         }
         if metrics is not None:
             stats = metrics.get(service_name_for_rule(rule["rule_id"]), {})
+            bytes_in = stats.get("bytes_in", 0)
+            bytes_out = stats.get("bytes_out", 0)
             entry.update(
                 {
-                    "bytes_in": stats.get("bytes_in", 0),
-                    "bytes_out": stats.get("bytes_out", 0),
+                    "bytes_in": bytes_in,
+                    "bytes_out": bytes_out,
                     "conn_count": stats.get("conn_count", 0),
-                    "rate_bps": 0.0,
+                    "rate_bps": rate_tracker.rate_bps(rule["rule_id"], bytes_in, bytes_out),
                 }
             )
         rule_stats.append(entry)
+    rate_tracker.forget_except({rule["rule_id"] for rule in desired_rules})
     central.report(rule_stats)
 
     return {"added": len(added_ids), "removed": removed, "failed": failed}
@@ -195,10 +250,11 @@ def run_loop(
     Runs ``iterations`` times, or forever when ``iterations is None``. A
     failing iteration is caught and logged so it doesn't kill the loop.
     """
+    rate_tracker = RateTracker()
     count = 0
     while iterations is None or count < iterations:
         try:
-            run_once(central, gost)
+            run_once(central, gost, rate_tracker)
         except Exception:  # noqa: BLE001 - one bad cycle must not kill the loop
             logger.exception("gost-agent: reconcile cycle failed")
         sleep_fn(interval_seconds)

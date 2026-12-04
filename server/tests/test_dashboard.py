@@ -106,3 +106,32 @@ def test_apikeys_page_lists_keys(client):
     resp = client.get("/admin/apikeys")
     assert resp.status_code == 200
     assert "demo" in resp.text
+
+
+def test_nodes_page_shows_online_and_offline(client):
+    from server.tests.helpers import age_node_past_threshold
+    client.post("/admin/login", data={"username": ADMIN_USERNAME, "password": ADMIN_PASSWORD})
+    register_node(client, "fresh-node")  # registration stamps last_seen_at
+    stale_id = register_node(client, "stale-node")[0]
+    age_node_past_threshold(client.app, stale_id)
+    resp = client.get("/admin/nodes")
+    assert resp.status_code == 200
+    rows = {line for line in resp.text.split("<tr>") if "-node" in line}
+    fresh_row = next(r for r in rows if "fresh-node" in r)
+    stale_row = next(r for r in rows if "stale-node" in r)
+    assert ">online<" in fresh_row and ">offline<" not in fresh_row
+    assert ">offline<" in stale_row
+
+
+def test_node_detail_shows_rate_and_live_status(client):
+    from server.app import db
+    from server.tests.helpers import confirm_rule_direct
+    client.post("/admin/login", data={"username": ADMIN_USERNAME, "password": ADMIN_PASSWORD})
+    node_id = register_node(client, "n1")[0]
+    rule_id = create_rule_direct(client.app, node_id, 7878, "up.example.com", 10000)
+    db.update_rule_stats(client.app.state.db_conn, rule_id, 10, 20, 1, 123456.0,
+                         "2026-01-01T00:00:00")
+    confirm_rule_direct(client.app, rule_id)
+    resp = client.get(f"/admin/nodes/{node_id}")
+    assert "123.5 kbit/s" in resp.text
+    assert ">live<" in resp.text

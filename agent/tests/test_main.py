@@ -202,3 +202,39 @@ def test_run_once_drifted_service_whose_remove_fails_is_not_applied(fake_central
     fake_gost.fail_add_names = {"rule-1"}  # real gost rejects a duplicate name
     run_once(fake_central, fake_gost)
     assert fake_central.reported_stats[0]["applied"] is False
+
+
+def test_rate_tracker_first_sample_is_zero_then_real_rate():
+    from gost_agent.main import RateTracker
+    t = [100.0]
+    tracker = RateTracker(clock=lambda: t[0])
+    assert tracker.rate_bps(1, 1000, 1000) == 0.0
+    t[0] = 110.0
+    # +5000 bytes (in+out) over 10 s = 500 B/s = 4000 bit/s
+    assert tracker.rate_bps(1, 3000, 4000) == 4000.0
+
+
+def test_rate_tracker_counter_reset_reports_zero():
+    from gost_agent.main import RateTracker
+    t = [0.0]
+    tracker = RateTracker(clock=lambda: t[0])
+    tracker.rate_bps(1, 5000, 5000)
+    t[0] = 5.0
+    assert tracker.rate_bps(1, 10, 10) == 0.0  # gost restarted
+    t[0] = 10.0
+    assert tracker.rate_bps(1, 20, 20) == 32.0  # +20 B over 5 s = 32 bit/s from new baseline
+
+
+def test_run_once_reports_rate_from_previous_cycle(fake_central, fake_gost):
+    from gost_agent.main import RateTracker
+    t = [0.0]
+    tracker = RateTracker(clock=lambda: t[0])
+    fake_central.desired_state = [_rule(1, 7001)]
+    fake_gost.services = [{"name": "rule-1"}]
+    fake_gost.metrics = {"rule-1": {"bytes_in": 100, "bytes_out": 100, "conn_count": 1}}
+    run_once(fake_central, fake_gost, tracker)
+    assert fake_central.reported_stats[0]["rate_bps"] == 0.0
+    t[0] = 2.0
+    fake_gost.metrics = {"rule-1": {"bytes_in": 600, "bytes_out": 100, "conn_count": 1}}
+    run_once(fake_central, fake_gost, tracker)
+    assert fake_central.reported_stats[0]["rate_bps"] == 2000.0  # 500 B / 2 s * 8

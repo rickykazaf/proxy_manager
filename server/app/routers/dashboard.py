@@ -1,3 +1,4 @@
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import APIRouter, Form, HTTPException, Request
@@ -5,6 +6,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
 from server.app import auth, db
+from server.app.cache import is_recent
 from server.app.routers import admin_api
 
 router = APIRouter(prefix="/admin")
@@ -24,6 +26,16 @@ def _current_admin(request: Request) -> str | None:
     """
     token = request.cookies.get(auth.SESSION_COOKIE_NAME)
     return auth.verify_session_token(token) if token else None
+
+
+def _nodes_with_status(conn) -> list[dict]:
+    """All nodes, each with an `online` flag.
+
+    Uses the same `cache.is_recent` threshold logic as `ProxyCache` so the
+    dashboard and `get_proxies` can't disagree about what "online" means.
+    """
+    now = datetime.utcnow()
+    return [{**node, "online": is_recent(node["last_seen_at"], now)} for node in db.list_nodes(conn)]
 
 
 def _require_admin_or_redirect(request: Request) -> RedirectResponse | None:
@@ -71,8 +83,9 @@ def nodes_page(request: Request):
     if redirect is not None:
         return redirect
     conn = request.app.state.db_conn
-    nodes = db.list_nodes(conn)
-    return templates.TemplateResponse(request, "nodes.html", {"nodes": nodes})
+    return templates.TemplateResponse(
+        request, "nodes.html", {"nodes": _nodes_with_status(conn)}
+    )
 
 
 @router.post("/nodes/add", response_class=HTMLResponse)
@@ -87,12 +100,11 @@ def add_node(request: Request):
     token_data = admin_api.create_register_token(request, admin)
 
     conn = request.app.state.db_conn
-    nodes = db.list_nodes(conn)
     return templates.TemplateResponse(
         request,
         "nodes.html",
         {
-            "nodes": nodes,
+            "nodes": _nodes_with_status(conn),
             "new_token": token_data["token"],
             "new_token_expires": token_data["expires_at"],
             "install_command": token_data["install_command"],
@@ -109,8 +121,18 @@ def node_detail_page(request: Request, node_id: int):
     node = db.get_node(conn, node_id)
     if node is None:
         raise HTTPException(status_code=404, detail="node not found")
+    now = datetime.utcnow()
+    node = {**node, "online": is_recent(node["last_seen_at"], now)}
     rules = [
-        {**rule, "stats": db.get_rule_stats(conn, rule["id"])}
+        {
+            **rule,
+            "stats": db.get_rule_stats(conn, rule["id"]),
+            # Same condition `ProxyCache` uses to decide what get_proxies
+            # serves: enabled, node online, and recently confirmed running.
+            "live": bool(rule["enabled"])
+            and node["online"]
+            and is_recent(rule.get("confirmed_at"), now),
+        }
         for rule in db.list_rules(conn, node_id=node_id)
     ]
     return templates.TemplateResponse(
