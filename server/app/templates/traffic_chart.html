@@ -1,0 +1,36 @@
+<div id="traffic-chart" class="card">
+  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
+    <h2 style="margin: 0;">每小时流量</h2>
+    <input type="date" value="{{ day }}"
+           hx-get="/admin/nodes/traffic-chart"
+           hx-trigger="change"
+           hx-target="#traffic-chart"
+           hx-swap="outerHTML"
+           hx-include="this"
+           name="date">
+  </div>
+
+  <div style="display: flex; align-items: flex-end; gap: 0.6rem; margin-bottom: 0.5rem;">
+    <span class="muted" style="display: inline-flex; align-items: center; gap: 0.3rem;">
+      <span style="width: 9px; height: 9px; border-radius: 2px; background: #ff3b30; display: inline-block;"></span> 出(上行)
+    </span>
+    <span class="muted" style="display: inline-flex; align-items: center; gap: 0.3rem;">
+      <span style="width: 9px; height: 9px; border-radius: 2px; background: #0071e3; display: inline-block;"></span> 入(下行)
+    </span>
+  </div>
+
+  <div style="display: flex; align-items: flex-end; gap: 2px; height: {{ chart_height }}px; border-bottom: 1px solid var(--border);">
+    {% for bar in bars %}
+    <div style="flex: 1; display: flex; align-items: flex-end; justify-content: center; gap: 1px; height: 100%;"
+         title="{{ '%02d'|format(bar.hour) }}:00 &middot; 出 {{ bar.bytes_out | human_bytes }} &middot; 入 {{ bar.bytes_in | human_bytes }}">
+      <div style="width: 40%; height: {{ bar.out_px }}px; background: #ff3b30; border-radius: 1px 1px 0 0; min-height: 1px;"></div>
+      <div style="width: 40%; height: {{ bar.in_px }}px; background: #0071e3; border-radius: 1px 1px 0 0; min-height: 1px;"></div>
+    </div>
+    {% endfor %}
+  </div>
+  <div style="display: flex; gap: 2px;">
+    {% for bar in bars %}
+    <div class="muted" style="flex: 1; text-align: center; font-size: 0.68rem;">{{ bar.hour }}</div>
+    {% endfor %}
+  </div>
+</div>

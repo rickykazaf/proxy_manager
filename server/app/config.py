@@ -1,10 +1,18 @@
 import os
 import warnings
+from datetime import timedelta
 
 DB_PATH = os.environ.get("GPM_DB_PATH", "gpm.db")
 ONLINE_THRESHOLD_SECONDS = int(os.environ.get("GPM_ONLINE_THRESHOLD_SECONDS", "15"))
 CACHE_REFRESH_SECONDS = int(os.environ.get("GPM_CACHE_REFRESH_SECONDS", "2"))
 TOKEN_TTL_SECONDS = int(os.environ.get("GPM_TOKEN_TTL_SECONDS", "900"))
+
+# All timestamps are stored as naive UTC (`datetime.utcnow()`). The
+# dashboard, and the hourly-traffic bucket keys both shift by this fixed
+# offset so they read/group as the operator's local time (UTC+8) rather
+# than requiring a mental +8 every time. Not configurable yet -- change
+# this constant (or make it an env var) if that's ever needed.
+DISPLAY_TZ_OFFSET = timedelta(hours=int(os.environ.get("GPM_DISPLAY_TZ_OFFSET_HOURS", "8")))
 
 # Base URL at which this server itself is reachable, used to build the
 # curl|bash install one-liner returned alongside register tokens (see

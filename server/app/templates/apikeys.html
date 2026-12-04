@@ -1,7 +1,7 @@
 {% extends "base.html" %}
-{% block title %}API Keys - GPM{% endblock %}
+{% block title %}API 密钥 - GPM{% endblock %}
 {% block content %}
-<h1>API Keys</h1>
+<h1>API 密钥</h1>
 
 <!-- See node_detail.html for why this hidden refresh trigger exists. -->
 <button id="apikeys-refresh" style="display:none" aria-hidden="true"
@@ -12,41 +12,43 @@
 
 <div id="apikeys-wrap" hx-ext="json-enc">
   <div class="card">
-    <h2>Create API key</h2>
+    <h2>创建 API 密钥</h2>
     <form hx-post="/admin/api/apikeys"
           hx-swap="none"
           hx-on::after-request="if(event.detail.successful) document.getElementById('apikeys-refresh').click()">
-      <label><span>Name</span><input type="text" name="name" required></label>
-      <button type="submit">Create</button>
+      <label><span>名称</span><input type="text" name="name" required></label>
+      <button type="submit">创建</button>
     </form>
   </div>
 
+  <div class="table-scroll">
   <table>
-    <thead><tr><th>Name</th><th>Key</th><th>Created</th><th>Status</th><th></th></tr></thead>
+    <thead><tr><th>名称</th><th>密钥</th><th>创建时间</th><th>状态</th><th></th></tr></thead>
     <tbody>
       {% for key in apikeys %}
       <tr>
         <td>{{ key.name }}</td>
         <td><code>{{ key.key }}</code></td>
-        <td class="muted">{{ key.created_at }}</td>
+        <td class="muted">{{ key.created_at | human_datetime }}</td>
         <td>
-          {% if key.revoked %}<span class="status is-off">revoked</span>
-          {% else %}<span class="status is-on">active</span>{% endif %}
+          {% if key.revoked %}<span class="status is-off">已吊销</span>
+          {% else %}<span class="status is-on">生效中</span>{% endif %}
         </td>
         <td>
           {% if not key.revoked %}
           <button class="btn-danger-quiet"
                   hx-delete="/admin/api/apikeys/{{ key.key }}"
-                  hx-confirm="Revoke this key?"
+                  hx-confirm="吊销这个密钥?"
                   hx-swap="none"
-                  hx-on::after-request="if(event.detail.successful) document.getElementById('apikeys-refresh').click()">Revoke</button>
+                  hx-on::after-request="if(event.detail.successful) document.getElementById('apikeys-refresh').click()">吊销</button>
           {% endif %}
         </td>
       </tr>
       {% else %}
-      <tr><td colspan="5" class="muted">No API keys yet.</td></tr>
+      <tr><td colspan="5" class="muted">暂无 API 密钥。</td></tr>
       {% endfor %}
     </tbody>
   </table>
+  </div>
 </div>
 {% endblock %}

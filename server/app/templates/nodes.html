@@ -1,45 +1,47 @@
 {% extends "base.html" %}
-{% block title %}Nodes - GPM{% endblock %}
+{% block title %}节点管理 - GPM{% endblock %}
 {% block content %}
-<h1>Nodes</h1>
+<div style="display: flex; justify-content: space-between; align-items: center;">
+  <h1 style="margin-bottom: 0;">节点</h1>
+  <form method="post" action="/admin/nodes/add">
+    <button type="submit">新增节点</button>
+  </form>
+</div>
 
-<div class="card" style="display: flex; gap: 2.5rem;">
+<div class="card" style="display: flex; gap: 2.5rem; margin-top: 1.25rem;">
   <div>
-    <h2>All-time traffic</h2>
+    <h2>全部流量</h2>
     <p style="margin: 0;">
       <strong style="font-size: 1.3rem;">{{ summary.lifetime.total | human_bytes }}</strong>
-      <span class="muted">out {{ summary.lifetime.bytes_out | human_bytes }}
-        &middot; in {{ summary.lifetime.bytes_in | human_bytes }}</span>
+      <span class="muted">出 {{ summary.lifetime.bytes_out | human_bytes }}
+        &middot; 入 {{ summary.lifetime.bytes_in | human_bytes }}</span>
     </p>
   </div>
   <div>
-    <h2>Today</h2>
+    <h2>今日流量</h2>
     <p style="margin: 0;">
       <strong style="font-size: 1.3rem;">{{ summary.today.total | human_bytes }}</strong>
-      <span class="muted">out {{ summary.today.bytes_out | human_bytes }}
-        &middot; in {{ summary.today.bytes_in | human_bytes }}</span>
+      <span class="muted">出 {{ summary.today.bytes_out | human_bytes }}
+        &middot; 入 {{ summary.today.bytes_in | human_bytes }}</span>
     </p>
   </div>
 </div>
 
+<div hx-get="/admin/nodes/traffic-chart" hx-trigger="load" hx-swap="outerHTML"></div>
+
 {% if new_token %}
 <div class="card">
-  <h2>New registration token</h2>
-  <p class="muted">Expires at {{ new_token_expires }}. Run this on the new node, as root:</p>
+  <h2>新的注册令牌</h2>
+  <p class="muted">有效期至 {{ new_token_expires }}。在新节点上以 root 身份运行:</p>
   <pre><code>{{ install_command }}</code></pre>
 </div>
 {% endif %}
 
-<div class="card">
-  <form method="post" action="/admin/nodes/add">
-    <button type="submit">Add node</button>
-  </form>
-</div>
-
 <div id="nodes-wrap" hx-get="/admin/nodes" hx-trigger="every 3s" hx-select="#nodes-wrap" hx-target="#nodes-wrap" hx-swap="outerHTML">
+  <div class="table-scroll">
   <table>
     <thead>
-      <tr><th>Name</th><th>IP address</th><th>Status</th><th>Rate</th><th>Bytes in / out</th><th>Last seen (UTC)</th><th></th></tr>
+      <tr><th>名称</th><th>IP 地址</th><th>状态</th><th>速率</th><th>流量(入/出)</th><th>最后上线时间</th><th></th></tr>
     </thead>
     <tbody>
       {% for node in nodes %}
@@ -47,33 +49,34 @@
         <td>{{ node.name }} <span class="muted">#{{ node.id }}</span></td>
         <td>{{ node.ip_address }}</td>
         <td>
-          {% if node.online %}<span class="status is-on">online</span>
-          {% else %}<span class="status is-off">offline</span>{% endif %}
+          {% if node.online %}<span class="status is-on">在线</span>
+          {% else %}<span class="status is-off">离线</span>{% endif %}
         </td>
         <td class="muted">{{ node.stats.rate_bps | human_rate if node.stats else "-" }}</td>
         <td class="muted">
           {% if node.stats %}
             {{ node.stats.bytes_in | human_bytes }} / {{ node.stats.bytes_out | human_bytes }}
           {% else %}
-            no data
+            暂无数据
           {% endif %}
         </td>
-        <td class="muted">{{ node.last_seen_at or "never" }}</td>
+        <td class="muted">{{ node.last_seen_at | human_datetime }}</td>
         <td>
           <div class="actions">
-            <a href="/admin/nodes/{{ node.id }}" class="btn btn-secondary">View rules</a>
+            <a href="/admin/nodes/{{ node.id }}" class="btn btn-secondary">查看规则</a>
             <button class="btn-danger-quiet"
                     hx-delete="/admin/api/nodes/{{ node.id }}"
-                    hx-confirm="Delete node {{ node.name }} and all its rules? Its agent will be locked out (secret revoked)."
+                    hx-confirm="删除节点 {{ node.name }} 及其所有规则?该节点的 agent 将被锁定(密钥会被吊销)。"
                     hx-swap="none"
-                    hx-on::after-request="if(event.detail.successful) window.location.assign('/admin/nodes')">Delete</button>
+                    hx-on::after-request="if(event.detail.successful) window.location.assign('/admin/nodes')">删除</button>
           </div>
         </td>
       </tr>
       {% else %}
-      <tr><td colspan="7" class="muted">No nodes registered yet.</td></tr>
+      <tr><td colspan="7" class="muted">暂无已注册的节点。</td></tr>
       {% endfor %}
     </tbody>
   </table>
+  </div>
 </div>
 {% endblock %}

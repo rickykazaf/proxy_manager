@@ -119,8 +119,8 @@ def test_nodes_page_shows_online_and_offline(client):
     rows = {line for line in resp.text.split("<tr>") if "-node" in line}
     fresh_row = next(r for r in rows if "fresh-node" in r)
     stale_row = next(r for r in rows if "stale-node" in r)
-    assert ">online<" in fresh_row and ">offline<" not in fresh_row
-    assert ">offline<" in stale_row
+    assert ">在线<" in fresh_row and ">离线<" not in fresh_row
+    assert ">离线<" in stale_row
 
 
 def test_node_detail_shows_rate_and_live_status(client):
@@ -134,4 +134,41 @@ def test_node_detail_shows_rate_and_live_status(client):
     confirm_rule_direct(client.app, rule_id)
     resp = client.get(f"/admin/nodes/{node_id}")
     assert "123.5 kbit/s" in resp.text
-    assert ">live<" in resp.text
+    assert ">生效中<" in resp.text
+
+
+def test_traffic_chart_renders_24_zero_filled_bars_by_default(client):
+    client.post("/admin/login", data={"username": ADMIN_USERNAME, "password": ADMIN_PASSWORD})
+    resp = client.get("/admin/nodes/traffic-chart")
+    assert resp.status_code == 200
+    assert resp.text.count('style="width: 40%;') == 48  # 2 bars (in+out) x 24 hours
+
+
+def test_traffic_chart_requires_admin(client):
+    resp = client.get("/admin/nodes/traffic-chart", follow_redirects=False)
+    assert resp.status_code in (302, 303)
+
+
+def test_traffic_chart_reflects_requested_day(client):
+    from server.app import db
+    client.post("/admin/login", data={"username": ADMIN_USERNAME, "password": ADMIN_PASSWORD})
+    node_id = register_node(client, "n1")[0]
+    rule_id = create_rule_direct(client.app, node_id, 7878, "up.example.com", 10000)
+    db.accumulate_hourly_traffic(client.app.state.db_conn, rule_id, "2026-01-01T09", 100, 200)
+    resp = client.get("/admin/nodes/traffic-chart?date=2026-01-01")
+    assert resp.status_code == 200
+    assert '09:00' in resp.text
+
+
+def test_node_detail_edit_form_prefilled_with_current_config(client):
+    client.post("/admin/login", data={"username": ADMIN_USERNAME, "password": ADMIN_PASSWORD})
+    node_id = register_node(client, "n1")[0]
+    rule_id = create_rule_direct(client.app, node_id, 7878, "up.example.com", 10000,
+                                 username_template="u-{session}", password_template="p-{num:4-4}")
+    resp = client.get(f"/admin/nodes/{node_id}")
+    assert resp.status_code == 200
+    assert f'id="edit-row-{rule_id}"' in resp.text
+    assert 'value="7878"' in resp.text
+    assert 'value="up.example.com"' in resp.text
+    assert 'value="u-{session}"' in resp.text
+    assert 'value="p-{num:4-4}"' in resp.text

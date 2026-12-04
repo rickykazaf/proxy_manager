@@ -1,11 +1,11 @@
 {% extends "base.html" %}
 {% block title %}{{ node.name }} - GPM{% endblock %}
 {% block content %}
-<p><a href="/admin/nodes" class="muted">&larr; Nodes</a></p>
+<p><a href="/admin/nodes" class="muted">&larr; 返回节点列表</a></p>
 <h1>
   {{ node.name }} <span class="muted">#{{ node.id }} &middot; {{ node.ip_address }}</span>
-  {% if node.online %}<span class="status is-on">online</span>
-  {% else %}<span class="status is-off">offline</span>{% endif %}
+  {% if node.online %}<span class="status is-on">在线</span>
+  {% else %}<span class="status is-off">离线</span>{% endif %}
 </h1>
 
 <!-- Hidden helper: mutating controls below click this after a successful
@@ -21,31 +21,32 @@
      hx-get="/admin/nodes/{{ node.id }}" hx-trigger="every 3s [shouldPollRules()]"
      hx-select="#rules-wrap" hx-target="#rules-wrap" hx-swap="outerHTML">
   <div class="card">
-    <h2>Add rule</h2>
+    <h2>新增规则</h2>
     <form hx-post="/admin/api/nodes/{{ node.id }}/rules"
           hx-swap="none"
           hx-on::after-request="if(event.detail.successful) document.getElementById('rules-refresh').click()">
-      <label><span>Listen port</span><input type="number" name="listen_port" required min="1" max="65535"></label>
-      <label><span>Target host</span><input type="text" name="target_host" required></label>
-      <label><span>Target port</span><input type="number" name="target_port" required min="1" max="65535"></label>
-      <label><span>Username template</span><input type="text" name="username_template" value="user" required></label>
-      <label><span>Password template</span><input type="text" name="password_template" value="pass" required></label>
-      <button type="submit">Add rule</button>
+      <label><span>监听端口</span><input type="number" name="listen_port" required min="1" max="65535"></label>
+      <label><span>目标地址</span><input type="text" name="target_host" required></label>
+      <label><span>目标端口</span><input type="number" name="target_port" required min="1" max="65535"></label>
+      <label><span>用户名模板</span><input type="text" name="username_template" value="user" required></label>
+      <label><span>密码模板</span><input type="text" name="password_template" value="pass" required></label>
+      <button type="submit">新增规则</button>
     </form>
   </div>
 
   <div class="actions" style="margin-bottom: 0.6rem;">
-    <button class="btn-secondary" onclick="bulkSetEnabled(true)">Enable selected</button>
-    <button class="btn-secondary" onclick="bulkSetEnabled(false)">Disable selected</button>
-    <button class="btn-danger-quiet" onclick="bulkDelete()">Delete selected</button>
+    <button class="btn-secondary" onclick="bulkSetEnabled(true)">批量启用</button>
+    <button class="btn-secondary" onclick="bulkSetEnabled(false)">批量禁用</button>
+    <button class="btn-danger-quiet" onclick="bulkDelete()">批量删除</button>
   </div>
 
+  <div class="table-scroll">
   <table>
     <thead>
       <tr>
-        <th><input type="checkbox" onchange="toggleAllRules(this)" aria-label="Select all"></th>
-        <th>Listen port</th><th>Target</th><th>Enabled</th><th>Live</th>
-        <th>Rate</th><th>Bytes in / out</th><th>Conns</th><th></th>
+        <th><input type="checkbox" onchange="toggleAllRules(this)" aria-label="全选"></th>
+        <th>监听端口</th><th>目标地址</th><th>启用</th><th>状态</th>
+        <th>速率</th><th>流量(入/出)</th><th>连接数</th><th></th>
       </tr>
     </thead>
     <tbody>
@@ -54,48 +55,71 @@
         <td><input type="checkbox" class="rule-check" value="{{ rule.id }}"></td>
         <td>{{ rule.listen_port }}</td>
         <td>{{ rule.target_host }}:{{ rule.target_port }}</td>
-        <td class="muted">{{ "yes" if rule.enabled else "no" }}</td>
+        <td class="muted">{{ "是" if rule.enabled else "否" }}</td>
         <td>
-          {% if rule.live %}<span class="status is-on">live</span>
-          {% else %}<span class="status is-off">not live</span>{% endif %}
+          {% if rule.live %}<span class="status is-on">生效中</span>
+          {% else %}<span class="status is-off">未生效</span>{% endif %}
         </td>
         <td class="muted">{{ rule.stats.rate_bps | human_rate if rule.stats else "-" }}</td>
         <td class="muted">
           {% if rule.stats %}
             {{ rule.stats.bytes_in | human_bytes }} / {{ rule.stats.bytes_out | human_bytes }}
           {% else %}
-            no data
+            暂无数据
           {% endif %}
         </td>
         <td class="muted">{{ rule.stats.conn_count if rule.stats else 0 }}</td>
         <td>
           <div class="actions">
+            <button class="btn-quiet" onclick="toggleEdit({{ rule.id }})">编辑</button>
             {% if rule.enabled %}
             <button class="btn-quiet"
                     hx-patch="/admin/api/rules/{{ rule.id }}"
                     hx-vals='{"enabled": false}'
                     hx-swap="none"
-                    hx-on::after-request="if(event.detail.successful) document.getElementById('rules-refresh').click()">Disable</button>
+                    hx-on::after-request="if(event.detail.successful) document.getElementById('rules-refresh').click()">禁用</button>
             {% else %}
             <button class="btn-quiet"
                     hx-patch="/admin/api/rules/{{ rule.id }}"
                     hx-vals='{"enabled": true}'
                     hx-swap="none"
-                    hx-on::after-request="if(event.detail.successful) document.getElementById('rules-refresh').click()">Enable</button>
+                    hx-on::after-request="if(event.detail.successful) document.getElementById('rules-refresh').click()">启用</button>
             {% endif %}
             <button class="btn-danger-quiet"
                     hx-delete="/admin/api/rules/{{ rule.id }}"
-                    hx-confirm="Delete this rule?"
+                    hx-confirm="删除这条规则?"
                     hx-swap="none"
-                    hx-on::after-request="if(event.detail.successful) document.getElementById('rules-refresh').click()">Delete</button>
+                    hx-on::after-request="if(event.detail.successful) document.getElementById('rules-refresh').click()">删除</button>
           </div>
         </td>
       </tr>
+      <tr id="edit-row-{{ rule.id }}" style="display:none;">
+        <td colspan="9" style="background: #fafafa;">
+          <form hx-patch="/admin/api/rules/{{ rule.id }}"
+                hx-swap="none"
+                style="display:flex; gap: 0.75rem; align-items: flex-end; flex-wrap: wrap; margin: 0;"
+                hx-on::after-request="if(event.detail.successful) document.getElementById('rules-refresh').click()">
+            <label style="margin-bottom:0;"><span>监听端口</span>
+              <input type="number" name="listen_port" value="{{ rule.listen_port }}" required min="1" max="65535" style="width: 7em;"></label>
+            <label style="margin-bottom:0;"><span>目标地址</span>
+              <input type="text" name="target_host" value="{{ rule.target_host }}" required></label>
+            <label style="margin-bottom:0;"><span>目标端口</span>
+              <input type="number" name="target_port" value="{{ rule.target_port }}" required min="1" max="65535" style="width: 7em;"></label>
+            <label style="margin-bottom:0;"><span>用户名模板</span>
+              <input type="text" name="username_template" value="{{ rule.username_template }}" required></label>
+            <label style="margin-bottom:0;"><span>密码模板</span>
+              <input type="text" name="password_template" value="{{ rule.password_template }}" required></label>
+            <button type="submit">保存</button>
+            <button type="button" class="btn-secondary" onclick="toggleEdit({{ rule.id }})">取消</button>
+          </form>
+        </td>
+      </tr>
       {% else %}
-      <tr><td colspan="9" class="muted">No rules yet for this node.</td></tr>
+      <tr><td colspan="9" class="muted">该节点暂无规则。</td></tr>
       {% endfor %}
     </tbody>
   </table>
+  </div>
 </div>
 
 <script>
@@ -116,10 +140,15 @@
     document.querySelectorAll(".rule-check").forEach((cb) => { cb.checked = master.checked; });
   }
 
+  function toggleEdit(ruleId) {
+    const row = document.getElementById("edit-row-" + ruleId);
+    row.style.display = row.style.display === "none" ? "" : "none";
+  }
+
   async function bulkDelete() {
     const ruleIds = selectedRuleIds();
     if (ruleIds.length === 0) return;
-    if (!confirm(`Delete ${ruleIds.length} rule(s)?`)) return;
+    if (!confirm(`删除选中的 ${ruleIds.length} 条规则?`)) return;
     await fetch("/admin/api/rules/bulk-delete", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

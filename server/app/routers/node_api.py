@@ -4,7 +4,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
-from server.app import auth, db
+from server.app import auth, config, db
 
 router = APIRouter(prefix="/api")
 
@@ -130,19 +130,22 @@ def report_node_stats(
             continue
 
         if None not in (entry.bytes_in, entry.bytes_out, entry.conn_count, entry.rate_bps):
-            # Accumulate today's delta BEFORE overwriting the lifetime
+            # Accumulate this hour's delta BEFORE overwriting the lifetime
             # cumulative counters below, using the previous report's
             # totals as the baseline. A negative delta means gost's own
             # counters reset (e.g. a restart) rather than traffic going
             # backwards, so it's clamped to 0 instead of corrupting the
-            # daily total.
+            # hourly total. Bucketed in display-local time (config.
+            # DISPLAY_TZ_OFFSET) so a calendar day picked in the dashboard
+            # lines up with these buckets without a read-time shift.
             previous = db.get_rule_stats(conn, entry.rule_id)
             if previous is not None:
                 delta_in = max(0, entry.bytes_in - previous["bytes_in"])
                 delta_out = max(0, entry.bytes_out - previous["bytes_out"])
                 if delta_in or delta_out:
-                    db.accumulate_daily_traffic(
-                        conn, entry.rule_id, now[:10], delta_in, delta_out
+                    local_hour = (datetime.utcnow() + config.DISPLAY_TZ_OFFSET).strftime("%Y-%m-%dT%H")
+                    db.accumulate_hourly_traffic(
+                        conn, entry.rule_id, local_hour, delta_in, delta_out
                     )
 
             db.update_rule_stats(

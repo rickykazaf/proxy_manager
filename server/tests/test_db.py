@@ -57,3 +57,55 @@ def test_rule_stats_roundtrip(tmp_path):
     stats = db.get_rule_stats(conn, rule_id)
     assert stats == {"rule_id": rule_id, "bytes_in": 100, "bytes_out": 200,
                       "conn_count": 3, "rate_bps": 1.5, "updated_at": "2026-01-01T00:00:00"}
+
+
+def test_accumulate_hourly_traffic_adds_across_calls(tmp_path):
+    conn = db.get_connection(str(tmp_path / "t.db")); db.init_db(conn)
+    node_id = db.create_node(conn, "n1", "1.2.3.4", "s")
+    rule_id = db.create_rule(conn, node_id, 7878, "up.example.com", 10000, "u", "p")
+    db.accumulate_hourly_traffic(conn, rule_id, "2026-01-01T09", 100, 200)
+    db.accumulate_hourly_traffic(conn, rule_id, "2026-01-01T09", 50, 25)
+    totals = db.get_daily_traffic_totals(conn, "2026-01-01")
+    assert totals == {"bytes_in": 150, "bytes_out": 225}
+
+
+def test_get_daily_traffic_totals_sums_only_matching_day(tmp_path):
+    conn = db.get_connection(str(tmp_path / "t.db")); db.init_db(conn)
+    node_id = db.create_node(conn, "n1", "1.2.3.4", "s")
+    rule_id = db.create_rule(conn, node_id, 7878, "up.example.com", 10000, "u", "p")
+    db.accumulate_hourly_traffic(conn, rule_id, "2026-01-01T09", 100, 200)
+    db.accumulate_hourly_traffic(conn, rule_id, "2026-01-02T00", 999, 999)
+    assert db.get_daily_traffic_totals(conn, "2026-01-01") == {"bytes_in": 100, "bytes_out": 200}
+
+
+def test_get_daily_traffic_totals_can_scope_to_one_node(tmp_path):
+    conn = db.get_connection(str(tmp_path / "t.db")); db.init_db(conn)
+    node_a = db.create_node(conn, "a", "1.2.3.4", "s1")
+    node_b = db.create_node(conn, "b", "1.2.3.5", "s2")
+    rule_a = db.create_rule(conn, node_a, 7878, "up.example.com", 10000, "u", "p")
+    rule_b = db.create_rule(conn, node_b, 7879, "up.example.com", 10000, "u", "p")
+    db.accumulate_hourly_traffic(conn, rule_a, "2026-01-01T09", 10, 20)
+    db.accumulate_hourly_traffic(conn, rule_b, "2026-01-01T09", 100, 200)
+    assert db.get_daily_traffic_totals(conn, "2026-01-01", node_id=node_a) == {"bytes_in": 10, "bytes_out": 20}
+    assert db.get_daily_traffic_totals(conn, "2026-01-01") == {"bytes_in": 110, "bytes_out": 220}
+
+
+def test_get_hourly_traffic_breakdown_is_zero_filled_for_all_24_hours(tmp_path):
+    conn = db.get_connection(str(tmp_path / "t.db")); db.init_db(conn)
+    node_id = db.create_node(conn, "n1", "1.2.3.4", "s")
+    rule_id = db.create_rule(conn, node_id, 7878, "up.example.com", 10000, "u", "p")
+    db.accumulate_hourly_traffic(conn, rule_id, "2026-01-01T09", 100, 200)
+    breakdown = db.get_hourly_traffic_breakdown(conn, "2026-01-01")
+    assert len(breakdown) == 24
+    assert [b["hour"] for b in breakdown] == list(range(24))
+    assert breakdown[9] == {"hour": 9, "bytes_in": 100, "bytes_out": 200}
+    assert breakdown[0] == {"hour": 0, "bytes_in": 0, "bytes_out": 0}
+
+
+def test_delete_node_removes_hourly_traffic_rows(tmp_path):
+    conn = db.get_connection(str(tmp_path / "t.db")); db.init_db(conn)
+    node_id = db.create_node(conn, "n1", "1.2.3.4", "s")
+    rule_id = db.create_rule(conn, node_id, 7878, "up.example.com", 10000, "u", "p")
+    db.accumulate_hourly_traffic(conn, rule_id, "2026-01-01T09", 100, 200)
+    db.delete_node(conn, node_id)
+    assert db.get_daily_traffic_totals(conn, "2026-01-01") == {"bytes_in": 0, "bytes_out": 0}

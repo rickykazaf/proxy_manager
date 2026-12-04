@@ -5,7 +5,7 @@ from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
-from server.app import auth, db
+from server.app import auth, config, db
 from server.app.cache import is_recent
 from server.app.routers import admin_api
 
@@ -41,8 +41,30 @@ def _human_rate(bits_per_second: float | None) -> str:
     return f"{value:.1f} Gbit/s"  # unreachable, satisfies type checkers
 
 
+def _human_datetime(ts: str | None) -> str:
+    """Render a stored UTC ISO timestamp, shifted to display local time, as "YYYY-MM-DD HH:MM:SS"."""
+    if not ts:
+        return "-"
+    try:
+        return (datetime.fromisoformat(ts) + config.DISPLAY_TZ_OFFSET).strftime("%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return ts
+
+
+def _local_now() -> datetime:
+    """Current time shifted to display-local (see `config.DISPLAY_TZ_OFFSET`).
+
+    Used anywhere a "calendar day" needs to match what the operator sees
+    on screen -- e.g. deciding which day is "today" for the traffic
+    summary/chart, consistent with the same-shifted hour buckets
+    `node_api.py` writes into `rule_hourly_traffic`.
+    """
+    return datetime.utcnow() + config.DISPLAY_TZ_OFFSET
+
+
 templates.env.filters["human_bytes"] = _human_bytes
 templates.env.filters["human_rate"] = _human_rate
+templates.env.filters["human_datetime"] = _human_datetime
 
 
 def _current_admin(request: Request) -> str | None:
@@ -106,7 +128,7 @@ def login_submit(request: Request, username: str = Form(...), password: str = Fo
         return templates.TemplateResponse(
             request,
             "login.html",
-            {"error": "Invalid username or password"},
+            {"error": "用户名或密码错误"},
             status_code=401,
         )
     token = auth.create_session_token(username)
@@ -133,12 +155,45 @@ def _with_total(totals: dict) -> dict:
 
 
 def _traffic_summary(conn) -> dict:
-    """Global lifetime and today's traffic totals, across all nodes."""
-    today = datetime.utcnow().date().isoformat()
+    """Global lifetime and today's (display-local day) traffic totals, across all nodes."""
+    today = _local_now().date().isoformat()
     return {
         "lifetime": _with_total(db.get_lifetime_traffic_totals(conn)),
         "today": _with_total(db.get_daily_traffic_totals(conn, today)),
     }
+
+
+_CHART_HEIGHT_PX = 140
+
+
+def _traffic_chart_context(conn, day: str) -> dict:
+    """Build the context for `traffic_chart.html`: `day` plus 24 hour bars,
+    each with in/out bar heights (px, out of `_CHART_HEIGHT_PX`) scaled so
+    the single largest in/out value across the day reaches the top."""
+    hours = db.get_hourly_traffic_breakdown(conn, day)
+    peak = max((h["bytes_in"] for h in hours), default=0)
+    peak = max(peak, max((h["bytes_out"] for h in hours), default=0), 1)  # avoid /0
+    bars = [
+        {
+            **h,
+            "in_px": round(h["bytes_in"] / peak * _CHART_HEIGHT_PX),
+            "out_px": round(h["bytes_out"] / peak * _CHART_HEIGHT_PX),
+        }
+        for h in hours
+    ]
+    return {"day": day, "bars": bars, "chart_height": _CHART_HEIGHT_PX}
+
+
+@router.get("/nodes/traffic-chart", response_class=HTMLResponse)
+def traffic_chart(request: Request, date: str | None = None):
+    redirect = _require_admin_or_redirect(request)
+    if redirect is not None:
+        return redirect
+    conn = request.app.state.db_conn
+    day = date or _local_now().date().isoformat()
+    return templates.TemplateResponse(
+        request, "traffic_chart.html", _traffic_chart_context(conn, day)
+    )
 
 
 @router.get("/nodes", response_class=HTMLResponse)

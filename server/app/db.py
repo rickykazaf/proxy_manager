@@ -92,18 +92,20 @@ def init_db(conn: sqlite3.Connection) -> None:
         )
     """)
 
-    # Per-rule, per-UTC-day traffic deltas. `rule_stats.bytes_in/out` above
+    # Per-rule, per-UTC-hour traffic deltas. `rule_stats.bytes_in/out` above
     # are cumulative counters (as gost reports them); this table instead
     # accumulates the *delta* reported on each /report call into whichever
-    # day it arrived in, so "today's traffic" is answerable without ever
-    # resetting the lifetime counters.
+    # hour it arrived in ("YYYY-MM-DDTHH"), so both "today's traffic" and
+    # an hour-by-hour chart for any day are answerable without ever
+    # resetting the lifetime counters. A day's total is just the sum of
+    # its 24 hour rows -- there is no separate daily table.
     cursor.execute("""
-        CREATE TABLE IF NOT EXISTS rule_daily_traffic (
+        CREATE TABLE IF NOT EXISTS rule_hourly_traffic (
             rule_id INTEGER NOT NULL,
-            day TEXT NOT NULL,
+            hour TEXT NOT NULL,
             bytes_in INTEGER DEFAULT 0,
             bytes_out INTEGER DEFAULT 0,
-            PRIMARY KEY (rule_id, day)
+            PRIMARY KEY (rule_id, hour)
         )
     """)
 
@@ -155,7 +157,7 @@ def delete_node(conn: sqlite3.Connection, node_id: int) -> bool:
             (node_id,),
         )
         cursor.execute(
-            "DELETE FROM rule_daily_traffic WHERE rule_id IN (SELECT id FROM rules WHERE node_id = ?)",
+            "DELETE FROM rule_hourly_traffic WHERE rule_id IN (SELECT id FROM rules WHERE node_id = ?)",
             (node_id,),
         )
         cursor.execute("DELETE FROM rules WHERE node_id = ?", (node_id,))
@@ -394,27 +396,30 @@ def get_rule_stats(conn: sqlite3.Connection, rule_id: int) -> dict | None:
     return dict(row) if row else None
 
 
-def accumulate_daily_traffic(
+def accumulate_hourly_traffic(
     conn: sqlite3.Connection,
     rule_id: int,
-    day: str,
+    hour: str,
     delta_bytes_in: int,
     delta_bytes_out: int,
 ) -> None:
-    """Add a traffic delta to `rule_id`'s running total for `day` (a UTC date string).
+    """Add a traffic delta to `rule_id`'s running total for `hour` ("YYYY-MM-DDTHH").
 
+    The caller decides what timezone `hour` is expressed in (this project
+    buckets in display-local time, UTC+8, so a calendar day picked in the
+    dashboard lines up with the stored buckets without a read-time shift).
     Deltas are expected to already be clamped to >= 0 by the caller (a
     negative delta means gost's own counters reset, e.g. a restart -- not
     that traffic went backwards).
     """
     cursor = conn.cursor()
     cursor.execute(
-        """INSERT INTO rule_daily_traffic (rule_id, day, bytes_in, bytes_out)
+        """INSERT INTO rule_hourly_traffic (rule_id, hour, bytes_in, bytes_out)
            VALUES (?, ?, ?, ?)
-           ON CONFLICT(rule_id, day) DO UPDATE SET
+           ON CONFLICT(rule_id, hour) DO UPDATE SET
              bytes_in = bytes_in + excluded.bytes_in,
              bytes_out = bytes_out + excluded.bytes_out""",
-        (rule_id, day, delta_bytes_in, delta_bytes_out),
+        (rule_id, hour, delta_bytes_in, delta_bytes_out),
     )
     conn.commit()
 
@@ -441,20 +446,55 @@ def get_lifetime_traffic_totals(conn: sqlite3.Connection, node_id: int | None = 
 def get_daily_traffic_totals(
     conn: sqlite3.Connection, day: str, node_id: int | None = None
 ) -> dict:
-    """Sum `day`'s `bytes_in`/`bytes_out` across rules, optionally scoped to one node."""
+    """Sum `day`'s ("YYYY-MM-DD") `bytes_in`/`bytes_out` across all 24 hour
+    buckets, across rules, optionally scoped to one node."""
     cursor = conn.cursor()
     if node_id is None:
         cursor.execute(
             """SELECT COALESCE(SUM(bytes_in), 0), COALESCE(SUM(bytes_out), 0)
-               FROM rule_daily_traffic WHERE day = ?""",
-            (day,),
+               FROM rule_hourly_traffic WHERE hour LIKE ?""",
+            (f"{day}%",),
         )
     else:
         cursor.execute(
-            """SELECT COALESCE(SUM(dt.bytes_in), 0), COALESCE(SUM(dt.bytes_out), 0)
-               FROM rule_daily_traffic dt JOIN rules r ON r.id = dt.rule_id
-               WHERE dt.day = ? AND r.node_id = ?""",
-            (day, node_id),
+            """SELECT COALESCE(SUM(ht.bytes_in), 0), COALESCE(SUM(ht.bytes_out), 0)
+               FROM rule_hourly_traffic ht JOIN rules r ON r.id = ht.rule_id
+               WHERE ht.hour LIKE ? AND r.node_id = ?""",
+            (f"{day}%", node_id),
         )
     bytes_in, bytes_out = cursor.fetchone()
     return {"bytes_in": bytes_in, "bytes_out": bytes_out}
+
+
+def get_hourly_traffic_breakdown(
+    conn: sqlite3.Connection, day: str, node_id: int | None = None
+) -> list[dict]:
+    """Per-hour (0-23) `bytes_in`/`bytes_out` totals for `day`, zero-filled.
+
+    Always returns exactly 24 entries, one per hour, in order, even for
+    hours with no traffic at all -- so a chart can render a fixed 24-column
+    grid without special-casing missing data.
+    """
+    cursor = conn.cursor()
+    if node_id is None:
+        cursor.execute(
+            """SELECT hour, SUM(bytes_in), SUM(bytes_out)
+               FROM rule_hourly_traffic WHERE hour LIKE ? GROUP BY hour""",
+            (f"{day}%",),
+        )
+    else:
+        cursor.execute(
+            """SELECT ht.hour, SUM(ht.bytes_in), SUM(ht.bytes_out)
+               FROM rule_hourly_traffic ht JOIN rules r ON r.id = ht.rule_id
+               WHERE ht.hour LIKE ? AND r.node_id = ? GROUP BY ht.hour""",
+            (f"{day}%", node_id),
+        )
+    by_hour = {row[0]: (row[1], row[2]) for row in cursor.fetchall()}
+    return [
+        {
+            "hour": h,
+            "bytes_in": by_hour.get(f"{day}T{h:02d}", (0, 0))[0],
+            "bytes_out": by_hour.get(f"{day}T{h:02d}", (0, 0))[1],
+        }
+        for h in range(24)
+    ]

@@ -1,14 +1,14 @@
 {% extends "base.html" %}
-{% block title %}Log in - GPM{% endblock %}
+{% block title %}登录 - GPM{% endblock %}
 {% block nav %}{% endblock %}
 {% block content %}
 <div class="card" style="max-width: 360px; margin: 4rem auto 0;">
-  <h1 style="margin-bottom: 1.25rem;">Sign in</h1>
+  <h1 style="margin-bottom: 1.25rem;">登录</h1>
   {% if error %}<p class="error">{{ error }}</p>{% endif %}
   <form method="post" action="/admin/login">
-    <label><span>Username</span><input type="text" name="username" required autofocus></label>
-    <label><span>Password</span><input type="password" name="password" required></label>
-    <button type="submit" style="width: 100%;">Log in</button>
+    <label><span>用户名</span><input type="text" name="username" required autofocus></label>
+    <label><span>密码</span><input type="password" name="password" required></label>
+    <button type="submit" style="width: 100%;">登录</button>
   </form>
 </div>
 {% endblock %}

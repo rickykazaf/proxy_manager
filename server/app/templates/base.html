@@ -45,11 +45,13 @@
       position: sticky;
       top: 0;
     }
-    header .brand { font-weight: 600; margin-right: auto; letter-spacing: -0.01em; }
+    header .brand { font-weight: 600; letter-spacing: -0.01em; }
+    header nav { display: flex; gap: 1.5rem; }
+    header .spacer { margin-left: auto; }
     header a { color: var(--text-muted); text-decoration: none; font-size: 0.92rem; }
     header a:hover { color: var(--text); }
 
-    main { padding: 2.5rem 1.5rem; max-width: 880px; margin: 0 auto; }
+    main { padding: 2.5rem 1.5rem; max-width: 1180px; margin: 0 auto; }
 
     h1 {
       font-size: 1.6rem;
@@ -67,16 +69,14 @@
       margin-bottom: 1.25rem;
     }
 
+    .table-scroll { overflow-x: auto; border-radius: var(--radius); border: 1px solid var(--border); }
     table {
       width: 100%;
       border-collapse: collapse;
       background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      overflow: hidden;
       font-size: 0.92rem;
     }
-    th, td { text-align: left; padding: 0.65rem 0.9rem; border-bottom: 1px solid var(--border); }
+    th, td { text-align: left; padding: 0.65rem 0.9rem; border-bottom: 1px solid var(--border); white-space: nowrap; }
     thead th {
       color: var(--text-muted);
       font-weight: 500;
@@ -139,16 +139,23 @@
       box-shadow: 0 0 0 3px rgba(0, 113, 227, 0.15);
     }
 
+    /* Every button/link-as-button variant shares the same box (padding,
+       border, line-height) so a row mixing variants lines up exactly --
+       only background/color/border-color differ between them. */
     button, .btn {
-      font-size: 0.9rem;
+      display: inline-flex;
+      align-items: center;
+      font-size: 0.86rem;
       font-weight: 500;
-      padding: 0.45rem 0.9rem;
+      line-height: 1.2;
+      padding: 0.4rem 0.8rem;
       border-radius: var(--radius-sm);
       border: 1px solid transparent;
       cursor: pointer;
       background: var(--accent);
       color: white;
       transition: background-color 0.15s ease;
+      white-space: nowrap;
     }
     button:hover { background: var(--accent-hover); }
 
@@ -160,31 +167,31 @@
     .btn-secondary:hover { background: #f0f0f2; }
 
     .btn-quiet {
-      background: transparent;
-      color: var(--text-muted);
-      border: none;
-      padding: 0.3rem 0.5rem;
+      background: #f0f0f2;
+      color: var(--text);
+      border-color: #f0f0f2;
     }
-    .btn-quiet:hover { color: var(--text); background: #f0f0f2; }
+    .btn-quiet:hover { background: #e3e3e6; }
 
     .btn-danger-quiet {
-      background: transparent;
+      background: #fdecea;
       color: var(--danger);
-      border: none;
-      padding: 0.3rem 0.5rem;
+      border-color: #fdecea;
     }
-    .btn-danger-quiet:hover { background: #fdecea; }
+    .btn-danger-quiet:hover { background: #fad9d5; }
 
-    .actions { display: flex; gap: 0.4rem; flex-wrap: wrap; }
+    .actions { display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
   </style>
 </head>
 <body>
   {% block nav %}
   <header>
     <span class="brand">GPM</span>
-    <a href="/admin/nodes">Nodes</a>
-    <a href="/admin/apikeys">API Keys</a>
-    <a href="/admin/logout">Log out</a>
+    <nav>
+      <a href="/admin/nodes">节点</a>
+      <a href="/admin/apikeys">API 密钥</a>
+    </nav>
+    <a href="/admin/logout" class="spacer">退出登录</a>
   </header>
   {% endblock %}
   <main>
