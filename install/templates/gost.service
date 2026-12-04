@@ -6,11 +6,12 @@ Documentation=https://github.com/go-gost/gost
 [Service]
 Type=simple
 # -api and -metrics are bound to 127.0.0.1 only: the runtime API has no
-# authentication of its own, so it must never be reachable from outside
+# authentication configured, so it must never be reachable from outside
 # this host. The gost-agent process (running on the same host) is the
-# only intended caller. See agent/gost_agent/gost_client.py for the
-# documented caveat that the exact flag names/response shapes here are a
-# best-effort guess, not yet verified against the pinned gost release.
+# only intended caller. Flag syntax matches gost.run's docs (`-api ADDR`,
+# `-metrics ADDR`); metrics are a SEPARATE listener from the API, and the
+# agent reads them from GOST_AGENT_GOST_METRICS_URL (default
+# http://127.0.0.1:9000) -- keep the two in sync.
 ExecStart=/usr/local/bin/gost -api 127.0.0.1:18080 -metrics 127.0.0.1:9000
 Restart=always
 RestartSec=2

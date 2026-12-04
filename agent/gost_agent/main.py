@@ -34,6 +34,10 @@ logger = logging.getLogger("gost_agent.main")
 
 DEFAULT_CONFIG_PATH = "/etc/gost-agent/node.json"
 DEFAULT_GOST_API_URL = "http://127.0.0.1:18080"
+# gost serves Prometheus metrics on its own `-metrics` listener, separate
+# from the `-api` port -- must match `-metrics 127.0.0.1:9000` in
+# install/install.sh's embedded gost.service unit.
+DEFAULT_GOST_METRICS_URL = "http://127.0.0.1:9000"
 DEFAULT_POLL_INTERVAL_SECONDS = 5
 
 
@@ -162,12 +166,15 @@ def main() -> None:
     token = os.environ.get("GOST_AGENT_TOKEN")
     config_path = os.environ.get("GOST_AGENT_CONFIG_PATH", DEFAULT_CONFIG_PATH)
     gost_api_url = os.environ.get("GOST_AGENT_GOST_API_URL", DEFAULT_GOST_API_URL)
+    gost_metrics_url = os.environ.get(
+        "GOST_AGENT_GOST_METRICS_URL", DEFAULT_GOST_METRICS_URL
+    )
     interval_seconds = int(
         os.environ.get("GOST_AGENT_POLL_INTERVAL_SECONDS", DEFAULT_POLL_INTERVAL_SECONDS)
     )
 
     central = load_or_register(config_path, central_url, token)
-    gost = GostClient(gost_api_url)
+    gost = GostClient(gost_api_url, metrics_base_url=gost_metrics_url)
 
     run_loop(
         central,

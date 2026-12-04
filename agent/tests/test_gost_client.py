@@ -1,22 +1,30 @@
 """Tests for ``gost_agent.gost_client.GostClient``.
 
-These run against a local stub HTTP server (``stub_gost_server``, below)
-built on Python's stdlib ``http.server`` that mimics the *shape* this
-plan assumes gost v3's runtime management API and metrics endpoint look
-like. That shape is this plan's best guess, not yet verified against a
-real gost binary (see Task 14) -- these tests verify ``GostClient``'s own
-request/response handling logic, independent of whether the real gost
-API matches.
+These run against local stub HTTP servers built on Python's stdlib
+``http.server``, shaped after gost v3's *published* wire contract (see
+the module docstring of ``gost_agent.gost_client`` for sources):
+
+- the Web API (``GET/POST /config/services`` returning/accepting the
+  swagger ``serviceList``/``ServiceConfig`` shapes, ``DELETE
+  /config/services/{name}``), and
+- the separate Prometheus ``/metrics`` listener, using gost's real
+  metric names and ``{host, service}`` labels.
+
+The API and metrics stubs are deliberately two different servers on two
+different ports, mirroring how real gost exposes them (``-api`` vs
+``-metrics``), so a client that fetches ``/metrics`` from the API port
+fails these tests.
 """
 
 import http.server
 import json
 import threading
+import time
 from urllib.parse import unquote, urlparse
 
 import pytest
 
-from gost_agent.gost_client import GostClient
+from gost_agent.gost_client import GostClient, GostClientError
 
 
 class _StubGostHandler(http.server.BaseHTTPRequestHandler):
@@ -49,8 +57,12 @@ class _StubGostHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlparse(self.path).path
         if path == "/config/services":
-            self._send_json(200, {"services": self.server.services_response})
-        elif path == "/metrics":
+            services = self.server.services_response
+            # gost serializes an empty Go slice as `null`.
+            self._send_json(200, {"count": len(services), "list": services or None})
+        elif path == "/metrics" and self.server.serves_metrics:
+            if self.server.metrics_delay:
+                time.sleep(self.server.metrics_delay)
             self._send_text(200, self.server.metrics_text)
         else:
             self._send_json(404, {"error": "not found"})
@@ -78,6 +90,8 @@ class _StubGostServer(http.server.HTTPServer):
         super().__init__(*args, **kwargs)
         self.services_response = []
         self.metrics_text = ""
+        self.serves_metrics = False
+        self.metrics_delay = 0
         self.last_add_request = None
         self.last_removed_name = None
 
@@ -93,31 +107,72 @@ class _StubGostServer(http.server.HTTPServer):
         return f"http://127.0.0.1:{port}"
 
 
-@pytest.fixture
-def stub_gost_server():
+def _run_stub(serves_metrics):
     server = _StubGostServer(("127.0.0.1", 0), _StubGostHandler)
+    server.serves_metrics = serves_metrics
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
+    return server, thread
+
+
+def _stop_stub(server, thread):
+    server.shutdown()
+    thread.join(timeout=5)
+    server.server_close()
+
+
+@pytest.fixture
+def stub_gost_server():
+    """Stands in for gost's `-api` listener (no /metrics on this port)."""
+    server, thread = _run_stub(serves_metrics=False)
     try:
         yield server
     finally:
-        server.shutdown()
-        thread.join(timeout=5)
-        server.server_close()
+        _stop_stub(server, thread)
+
+
+@pytest.fixture
+def stub_metrics_server():
+    """Stands in for gost's separate `-metrics` listener."""
+    server, thread = _run_stub(serves_metrics=True)
+    try:
+        yield server
+    finally:
+        _stop_stub(server, thread)
 
 
 def test_list_services_parses_response(stub_gost_server):
-    stub_gost_server.set_services_response([{"name": "rule-1"}])
+    service = {"name": "rule-1", "addr": ":7878", "handler": {"type": "tcp"},
+               "listener": {"type": "tcp"},
+               "forwarder": {"nodes": [{"name": "rule-1-target", "addr": "up:1"}]}}
+    stub_gost_server.set_services_response([service])
     client = GostClient(stub_gost_server.url)
-    assert client.list_services() == [{"name": "rule-1"}]
+    assert client.list_services() == [service]
 
 
-def test_add_service_sends_expected_payload(stub_gost_server):
+def test_list_services_handles_null_list(stub_gost_server):
+    stub_gost_server.set_services_response([])
+    client = GostClient(stub_gost_server.url)
+    assert client.list_services() == []
+
+
+def test_add_service_sends_gost_service_config(stub_gost_server):
     client = GostClient(stub_gost_server.url)
     client.add_service("rule-1", 7878, "up.example.com", 10000)
     assert stub_gost_server.last_add_request == {
-        "name": "rule-1", "listen_port": 7878,
-        "target_host": "up.example.com", "target_port": 10000}
+        "name": "rule-1",
+        "addr": ":7878",
+        "handler": {"type": "tcp"},
+        "listener": {"type": "tcp"},
+        "forwarder": {"nodes": [{"name": "rule-1-target", "addr": "up.example.com:10000"}]},
+    }
+
+
+def test_add_service_brackets_ipv6_target(stub_gost_server):
+    client = GostClient(stub_gost_server.url)
+    client.add_service("rule-1", 7878, "2001:db8::1", 10000)
+    node = stub_gost_server.last_add_request["forwarder"]["nodes"][0]
+    assert node["addr"] == "[2001:db8::1]:10000"
 
 
 def test_remove_service_calls_delete(stub_gost_server):
@@ -126,12 +181,38 @@ def test_remove_service_calls_delete(stub_gost_server):
     assert stub_gost_server.last_removed_name == "rule-1"
 
 
-def test_get_metrics_parses_prometheus_text(stub_gost_server):
-    stub_gost_server.set_metrics_text(
-        'gost_service_transfer_bytes_total{service="rule-1",direction="in"} 100\n'
-        'gost_service_transfer_bytes_total{service="rule-1",direction="out"} 200\n'
-    )
-    client = GostClient(stub_gost_server.url)
+REAL_SHAPED_METRICS = "\n".join([
+    "# HELP gost_service_transfer_input_bytes_total Total service input data transfer size in bytes",
+    "# TYPE gost_service_transfer_input_bytes_total counter",
+    'gost_service_transfer_input_bytes_total{host="node1",service="rule-1"} 100',
+    'gost_service_transfer_output_bytes_total{host="node1",service="rule-1"} 200',
+    'gost_service_requests_total{host="node1",service="rule-1"} 3',
+    'gost_service_requests_in_flight{host="node1",service="rule-1"} 1',
+    'gost_services{host="node1"} 1',
+    "",
+])
+
+
+def test_get_metrics_parses_real_gost_metric_names(stub_gost_server, stub_metrics_server):
+    stub_metrics_server.set_metrics_text(REAL_SHAPED_METRICS)
+    client = GostClient(stub_gost_server.url, metrics_base_url=stub_metrics_server.url)
     metrics = client.get_metrics()
-    assert metrics["rule-1"]["bytes_in"] == 100
-    assert metrics["rule-1"]["bytes_out"] == 200
+    assert metrics == {"rule-1": {"bytes_in": 100, "bytes_out": 200, "conn_count": 3}}
+
+
+def test_get_metrics_uses_metrics_url_not_api_url(stub_gost_server, stub_metrics_server):
+    """Regression guard: gost serves /metrics on its own `-metrics`
+    listener, not on the `-api` port. The API stub 404s /metrics."""
+    stub_metrics_server.set_metrics_text(REAL_SHAPED_METRICS)
+    wrong = GostClient(stub_gost_server.url, metrics_base_url=stub_gost_server.url)
+    with pytest.raises(GostClientError):
+        wrong.get_metrics()
+
+
+def test_requests_time_out_instead_of_hanging(stub_metrics_server):
+    stub_metrics_server.metrics_delay = 1
+    client = GostClient(stub_metrics_server.url, timeout=0.2)
+    start = time.monotonic()
+    with pytest.raises(GostClientError):
+        client.get_metrics()
+    assert time.monotonic() - start < 1.5

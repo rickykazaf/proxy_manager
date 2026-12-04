@@ -34,12 +34,24 @@
 # embedded directly in this script via heredocs rather than copied from
 # install/templates/*.service at runtime.
 #
-# NOTE: the gost v3 runtime API/metrics flag names used here
-# (-api/-metrics) are a best-effort guess, not yet verified against the
-# pinned gost release's real docs/binary -- see the caveat in
-# agent/gost_agent/gost_client.py. This script does not try to "fix"
-# that; it only needs to start gost with *some* loopback-bound API and
-# metrics endpoint that plausibly matches what gost_client.py expects.
+# NOTE: the gost v3 `-api`/`-metrics` flags used below match gost.run's
+# published docs, and the agent's API/metrics client was aligned with
+# gost's published swagger spec + metrics names (see
+# agent/gost_agent/gost_client.py), but none of it has been exercised
+# against a real gost binary yet -- that is part of the outstanding
+# manual VM test.
+#
+# SECURITY WARNING -- READ BEFORE USING OVER PLAIN HTTP:
+# The recommended one-liner is `curl -fsSL http://<central>/install/install.sh
+# | sudo bash ...`, and this script then downloads the agent bundle from the
+# same central server and runs it as a root-level systemd service. If the
+# central URL is plain http://, ANYONE on the network path between this node
+# and the central server (a hostile ISP/cloud hop, a compromised router, a
+# MITM on public Wi-Fi) can replace either download in flight and get
+# ARBITRARY ROOT CODE EXECUTION on this node -- now and on every re-install.
+# That is a much bigger blast radius than "the node secret might be sniffed".
+# Use an https:// central URL (e.g. TLS-terminating reverse proxy) or run the
+# install only over a network path you trust. See README.md.
 #
 # This script has NOT been executed against a real Ubuntu 22.04
 # host/container. The manual VM/container verification step described in
@@ -179,6 +191,8 @@ write_env_file() {
     cat > "${env_file}" <<EOF
 GOST_AGENT_CENTRAL_URL=${CENTRAL_URL}
 GOST_AGENT_TOKEN=${TOKEN}
+GOST_AGENT_GOST_API_URL=http://127.0.0.1:18080
+GOST_AGENT_GOST_METRICS_URL=http://127.0.0.1:9000
 EOF
   )
   chmod 600 "${env_file}"
@@ -203,11 +217,12 @@ Documentation=https://github.com/go-gost/gost
 [Service]
 Type=simple
 # -api and -metrics are bound to 127.0.0.1 only: the runtime API has no
-# authentication of its own, so it must never be reachable from outside
+# authentication configured, so it must never be reachable from outside
 # this host. The gost-agent process (running on the same host) is the
-# only intended caller. See agent/gost_agent/gost_client.py for the
-# documented caveat that the exact flag names/response shapes here are a
-# best-effort guess, not yet verified against the pinned gost release.
+# only intended caller. Flag syntax matches gost.run's docs (`-api ADDR`,
+# `-metrics ADDR`); metrics are a SEPARATE listener from the API, and the
+# agent reads them from GOST_AGENT_GOST_METRICS_URL (default
+# http://127.0.0.1:9000) -- keep the two in sync.
 ExecStart=/usr/local/bin/gost -api 127.0.0.1:18080 -metrics 127.0.0.1:9000
 Restart=always
 RestartSec=2
