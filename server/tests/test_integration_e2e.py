@@ -73,8 +73,17 @@ def live_server(tmp_path, monkeypatch):
     an OS-assigned free port.
 
     `GPM_CACHE_REFRESH_SECONDS` is set to `1` (rather than left at
-    production's default of 2) purely so the test doesn't need to sleep
-    as long waiting for the background cache-refresh loop to tick.
+    production's default of 2). This isn't actually load-bearing for
+    this test's assertions: `admin_api.py`'s `create_rule`/`delete_rule`
+    routes already call `request.app.state.cache.refresh()`
+    synchronously, inline, before returning, so `get_proxies` reflects
+    each change the instant the corresponding admin HTTP call returns --
+    before `test_full_lifecycle`'s `time.sleep(2.0)` calls even start.
+    The lower value just keeps the background loop (which is still
+    genuinely running throughout the test, in its own thread) ticking
+    frequently in case that assumption ever changes; the background
+    loop's own dedicated coverage lives in
+    `test_node_api.py::test_background_cache_refresh_loop_picks_up_new_rule_without_manual_refresh`.
 
     Shuts the server down cleanly (`should_exit = True` + thread join)
     after the test, so no thread/port leaks across test runs.
@@ -257,11 +266,17 @@ def test_full_lifecycle(live_server, stub_gost):
     assert summary == {"added": 1, "removed": 0}
     assert stub_gost.added == [(f"rule-{rule['id']}", 7878, "up.example.com", 10000)]
 
-    # Give the server's real background cache-refresh loop (and/or the
-    # admin API's own post-mutation refresh) time to make the new rule
-    # visible to get_proxies. Deliberately not calling `cache.refresh()`
-    # ourselves -- this is a real HTTP round trip against production
-    # wiring, not a test-side shortcut.
+    # The rule is already visible to get_proxies at this point: the
+    # `POST /admin/api/nodes/{id}/rules` call made inside
+    # `admin.create_rule()` above is handled by `admin_api.create_rule`,
+    # which calls `request.app.state.cache.refresh()` synchronously
+    # before returning -- it's that inline refresh, not the background
+    # cache-refresh loop, that makes the change visible. This sleep is
+    # just a defensive timing margin (not a wait on the background loop)
+    # in case that synchronous-refresh behavior ever changes; it's
+    # deliberately not calling `cache.refresh()` from the test itself,
+    # so whatever mechanism applies, it's exercised via real HTTP against
+    # real production code either way.
     time.sleep(2.0)
     resp = requests.get(f"{base_url}/api/get_proxies", headers={"X-Api-Key": key})
     assert resp.status_code == 200
@@ -273,6 +288,10 @@ def test_full_lifecycle(live_server, stub_gost):
     assert summary2 == {"added": 0, "removed": 1}
     assert stub_gost.removed == [f"rule-{rule['id']}"]
 
+    # Same as above: `admin_api.delete_rule` also calls `cache.refresh()`
+    # synchronously before returning, so the rule is already gone from
+    # the cache by the time `admin.delete_rule()` returns; this sleep is
+    # just a defensive margin, not a wait on the background loop.
     time.sleep(2.0)
     resp2 = requests.get(f"{base_url}/api/get_proxies", headers={"X-Api-Key": key})
     assert resp2.status_code == 503
