@@ -6,8 +6,8 @@
 {% if new_token %}
 <div class="card">
   <strong>New registration token created.</strong>
-  <p>Give this token to the new node's setup process. It expires at {{ new_token_expires }}.</p>
-  <p><code>token: {{ new_token }}</code></p>
+  <p>It expires at {{ new_token_expires }}. Run this on the new node (as root) to install and register it:</p>
+  <pre><code>{{ install_command }}</code></pre>
 </div>
 {% endif %}
 

@@ -6,6 +6,13 @@ ONLINE_THRESHOLD_SECONDS = int(os.environ.get("GPM_ONLINE_THRESHOLD_SECONDS", "1
 CACHE_REFRESH_SECONDS = int(os.environ.get("GPM_CACHE_REFRESH_SECONDS", "2"))
 TOKEN_TTL_SECONDS = int(os.environ.get("GPM_TOKEN_TTL_SECONDS", "900"))
 
+# Base URL at which this server itself is reachable, used to build the
+# curl|bash install one-liner returned alongside register tokens (see
+# `routers/admin_api.py`'s `create_register_token` and
+# `routers/install_files.py`). Must not have a trailing slash; nothing here
+# strips one since this is server-side config, not CLI input.
+CENTRAL_URL = os.environ.get("GPM_CENTRAL_URL", "http://localhost:8000")
+
 _DEFAULT_ADMIN_USERNAME = "admin"
 _DEFAULT_ADMIN_PASSWORD = "admin"
 _DEFAULT_SECRET_KEY = "change-me-in-production"

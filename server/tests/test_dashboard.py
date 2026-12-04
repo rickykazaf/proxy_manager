@@ -1,3 +1,5 @@
+import importlib
+
 from server.tests.helpers import (
     ADMIN_PASSWORD,
     admin_cookie,
@@ -69,6 +71,18 @@ def test_nodes_page_shows_new_token(client):
     resp = client.post("/admin/nodes/add")
     assert resp.status_code == 200
     assert "token" in resp.text.lower()
+
+
+def test_nodes_page_shows_install_command(client, monkeypatch):
+    # Imported here (not at module top) so monkeypatching targets the
+    # live `server.app.config` module the `client` fixture just
+    # (re)imported for this test -- see the comment in
+    # test_install_files.py for why a module-top import would be stale.
+    config = importlib.import_module("server.app.config")
+    monkeypatch.setattr(config, "CENTRAL_URL", "http://1.2.3.4:8000")
+    client.post("/admin/login", data={"username": ADMIN_USERNAME, "password": ADMIN_PASSWORD})
+    resp = client.post("/admin/nodes/add")
+    assert "curl -fsSL http://1.2.3.4:8000/install/install.sh" in resp.text
 
 
 def test_node_detail_shows_created_rule(client):

@@ -4,7 +4,7 @@ from fastapi import FastAPI
 
 from server.app import config, db
 from server.app.cache import ProxyCache
-from server.app.routers import admin_api, dashboard, node_api, public_api
+from server.app.routers import admin_api, dashboard, install_files, node_api, public_api
 
 app = FastAPI()
 
@@ -26,6 +26,7 @@ app.include_router(node_api.router)
 app.include_router(admin_api.router)
 app.include_router(dashboard.router)
 app.include_router(public_api.router)
+app.include_router(install_files.router)
 
 
 async def _refresh_cache_forever() -> None:
@@ -37,4 +38,7 @@ async def _refresh_cache_forever() -> None:
 
 @app.on_event("startup")
 async def _start_background_refresh() -> None:
+    # Built once here (not per request): `install_files.get_agent_bundle`
+    # just serves whatever path is stashed on `app.state`.
+    app.state.agent_bundle_path = install_files.build_agent_bundle()
     asyncio.create_task(_refresh_cache_forever())

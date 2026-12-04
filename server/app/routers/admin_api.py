@@ -28,7 +28,11 @@ def create_register_token(request: Request, _admin: str = Depends(require_admin_
     token = secrets.token_urlsafe(32)
     expires_at = (datetime.utcnow() + timedelta(seconds=config.TOKEN_TTL_SECONDS)).isoformat()
     db.create_register_token(conn, token, expires_at)
-    return {"token": token, "expires_at": expires_at}
+    install_command = (
+        f"curl -fsSL {config.CENTRAL_URL}/install/install.sh | sudo bash -s -- "
+        f"--central-url {config.CENTRAL_URL} --token {token}"
+    )
+    return {"token": token, "expires_at": expires_at, "install_command": install_command}
 
 
 class CreateRuleRequest(BaseModel):

@@ -95,6 +95,7 @@ def add_node(request: Request):
             "nodes": nodes,
             "new_token": token_data["token"],
             "new_token_expires": token_data["expires_at"],
+            "install_command": token_data["install_command"],
         },
     )
 
