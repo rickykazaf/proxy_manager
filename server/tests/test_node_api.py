@@ -1,3 +1,11 @@
+import importlib
+import sys
+import time
+from datetime import datetime
+
+from fastapi.testclient import TestClient
+
+from server.app import db
 from server.tests.helpers import admin_cookie
 
 
@@ -26,3 +34,47 @@ def test_register_with_unknown_token_rejected(client):
 def test_register_token_requires_admin_session(client):
     resp = client.post("/admin/api/register-tokens")  # no cookie
     assert resp.status_code == 401
+
+
+def test_background_cache_refresh_loop_picks_up_new_rule_without_manual_refresh(
+    tmp_path, monkeypatch
+):
+    """Prove `main.py`'s startup-scheduled background loop actually runs.
+
+    This does not use the shared `client` fixture: that fixture's app is
+    built under the default `config.CACHE_REFRESH_SECONDS` (2s), too slow
+    for a snappy test, and `GPM_CACHE_REFRESH_SECONDS` can't be set to a
+    sub-second value via env var since `config.py` casts it with `int()`.
+    Instead, monkeypatch the `config.CACHE_REFRESH_SECONDS` attribute
+    directly (bypassing that int cast) before importing `main`, since
+    `main.py`'s background loop reads `config.CACHE_REFRESH_SECONDS` fresh
+    on every iteration -- not a value captured once at import time.
+    """
+    db_path = tmp_path / "gpm.db"
+    monkeypatch.setenv("GPM_DB_PATH", str(db_path))
+    monkeypatch.setenv("GPM_ADMIN_USERNAME", "test-admin")
+    monkeypatch.setenv("GPM_ADMIN_PASSWORD", "test-admin-password")
+    monkeypatch.setenv("GPM_SECRET_KEY", "test-secret-key")
+
+    for mod_name in list(sys.modules):
+        if mod_name == "server.app" or mod_name.startswith("server.app."):
+            del sys.modules[mod_name]
+
+    config = importlib.import_module("server.app.config")
+    monkeypatch.setattr(config, "CACHE_REFRESH_SECONDS", 0.05)
+
+    main = importlib.import_module("server.app.main")
+
+    with TestClient(main.app) as test_client:
+        conn = test_client.app.state.db_conn
+        node_id = db.create_node(conn, "bg-node", "127.0.0.1", "secret")
+        db.touch_node_last_seen(conn, node_id, datetime.utcnow().isoformat())
+        rule_id = db.create_rule(conn, node_id, 7979, "up.example.com", 10000, "u", "p")
+
+        # Give the background loop (sleeping 0.05s between refreshes) a
+        # few cycles to pick this up on its own -- no manual
+        # `.refresh()` call here.
+        time.sleep(0.3)
+
+        active_rule_ids = {e.rule_id for e in test_client.app.state.cache.get_active_entries()}
+        assert rule_id in active_rule_ids

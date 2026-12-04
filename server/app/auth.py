@@ -10,6 +10,12 @@ from . import config
 # Default lifetime for an admin dashboard session token.
 SESSION_TOKEN_TTL_SECONDS = 24 * 60 * 60
 
+# Name of the cookie that carries the admin session token. Shared by
+# `routers/admin_api.py` (which reads it to authorize admin-only routes)
+# and `tests/helpers.py` (which builds a cookie dict under this exact key),
+# so both stay in sync.
+SESSION_COOKIE_NAME = "session"
+
 
 def _sign(payload_b64: str, secret_key: str) -> str:
     """Compute the HMAC-SHA256 signature for a base64-encoded payload.

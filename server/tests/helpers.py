@@ -6,10 +6,6 @@ from fastapi.testclient import TestClient
 # conftest.py.
 ADMIN_PASSWORD = "test-admin-password"
 
-# Must match the cookie name the admin-session-required routes check
-# (see `server/app/routers/admin_api.py`).
-SESSION_COOKIE_NAME = "session"
-
 
 def admin_cookie(client: TestClient) -> dict:
     """Return a cookie dict that authenticates as the admin user.
@@ -33,4 +29,4 @@ def admin_cookie(client: TestClient) -> dict:
     # one the running app's routes verify against.
     auth = importlib.import_module("server.app.auth")
     token = auth.create_session_token("admin")
-    return {SESSION_COOKIE_NAME: token}
+    return {auth.SESSION_COOKIE_NAME: token}

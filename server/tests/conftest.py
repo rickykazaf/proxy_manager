@@ -27,4 +27,10 @@ def client(tmp_path, monkeypatch):
 
     main = importlib.import_module("server.app.main")
 
-    yield TestClient(main.app)
+    # Use as a context manager (not a bare `TestClient(main.app)`) so the
+    # ASGI lifespan actually runs: entering/exiting triggers FastAPI's
+    # startup/shutdown events, which is what schedules (and later cancels)
+    # `main.py`'s background cache-refresh loop. Without this, that loop
+    # would never be exercised by any test in this suite.
+    with TestClient(main.app) as test_client:
+        yield test_client
