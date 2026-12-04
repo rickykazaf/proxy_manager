@@ -258,23 +258,21 @@ agent 和中控服务端要一起升级,不能只升级一边——新版服务�
 
 ### 9.1 更新中控服务器
 
+一条命令搞定(拉代码 + 装依赖 + 重启 `gpm-central` 服务):
+
 ```bash
 cd proxy_manager
-git pull
-source .venv/bin/activate
-pip install -r server/requirements.txt   # 依赖有变化的话顺手装一下
+./update.sh
 ```
 
-**然后必须重启进程,改完代码不会自动生效:**
+(如果 `./update.sh` 报 `Permission denied`,用 `bash update.sh` 代替即可。)
 
-```bash
-systemctl restart gpm-central      # 用 systemd 跑的情况
-# 前台跑的 uvicorn:Ctrl+C 再重新执行一次启动命令
-```
+如果还没按 1.1 配 systemd 服务(还在前台跑 `uvicorn`),`update.sh` 会拉代码、
+装依赖,但没法帮你重启前台进程——它会提示你手动 `Ctrl+C` 再重新跑一次启动命令。
 
 > 节点装机用的 agent 代码包(`/install/agent-bundle.tar.gz`)是中控进程
-> **启动时**打包一次、缓存住的,不是每次请求都重新打包。`git pull` 之后
-> 不重启进程,新节点拿到的仍然是旧代码。
+> **启动时**打包一次、缓存住的,不是每次请求都重新打包。不重启进程,
+> 新节点拿到的仍然是旧代码——这也是为什么 `update.sh` 最后一步一定要重启服务。
 
 ### 9.2 更新节点
 

@@ -1,45 +1,79 @@
 {% extends "base.html" %}
-{% block title %}Nodes - GPM Admin{% endblock %}
+{% block title %}Nodes - GPM{% endblock %}
 {% block content %}
 <h1>Nodes</h1>
 
+<div class="card" style="display: flex; gap: 2.5rem;">
+  <div>
+    <h2>All-time traffic</h2>
+    <p style="margin: 0;">
+      <strong style="font-size: 1.3rem;">{{ summary.lifetime.total | human_bytes }}</strong>
+      <span class="muted">out {{ summary.lifetime.bytes_out | human_bytes }}
+        &middot; in {{ summary.lifetime.bytes_in | human_bytes }}</span>
+    </p>
+  </div>
+  <div>
+    <h2>Today</h2>
+    <p style="margin: 0;">
+      <strong style="font-size: 1.3rem;">{{ summary.today.total | human_bytes }}</strong>
+      <span class="muted">out {{ summary.today.bytes_out | human_bytes }}
+        &middot; in {{ summary.today.bytes_in | human_bytes }}</span>
+    </p>
+  </div>
+</div>
+
 {% if new_token %}
 <div class="card">
-  <strong>New registration token created.</strong>
-  <p>It expires at {{ new_token_expires }}. Run this on the new node (as root) to install and register it:</p>
+  <h2>New registration token</h2>
+  <p class="muted">Expires at {{ new_token_expires }}. Run this on the new node, as root:</p>
   <pre><code>{{ install_command }}</code></pre>
 </div>
 {% endif %}
 
 <div class="card">
   <form method="post" action="/admin/nodes/add">
-    <button type="submit">Add node (generate registration token)</button>
+    <button type="submit">Add node</button>
   </form>
 </div>
 
-<table>
-  <thead>
-    <tr><th>ID</th><th>Name</th><th>IP address</th><th>Status</th><th>Last seen (UTC)</th><th></th></tr>
-  </thead>
-  <tbody>
-    {% for node in nodes %}
-    <tr>
-      <td>{{ node.id }}</td>
-      <td>{{ node.name }}</td>
-      <td>{{ node.ip_address }}</td>
-      <td>{% if node.online %}<span class="online">online</span>{% else %}<span class="offline">offline</span>{% endif %}</td>
-      <td class="muted">{{ node.last_seen_at or "never" }}</td>
-      <td>
-        <a href="/admin/nodes/{{ node.id }}">View rules</a>
-        <button hx-delete="/admin/api/nodes/{{ node.id }}"
-                hx-confirm="Delete node {{ node.name }} and all its rules? Its agent will be locked out (secret revoked)."
-                hx-swap="none"
-                hx-on::after-request="if(event.detail.successful) window.location.assign('/admin/nodes')">Delete</button>
-      </td>
-    </tr>
-    {% else %}
-    <tr><td colspan="6" class="muted">No nodes registered yet.</td></tr>
-    {% endfor %}
-  </tbody>
-</table>
+<div id="nodes-wrap" hx-get="/admin/nodes" hx-trigger="every 3s" hx-select="#nodes-wrap" hx-target="#nodes-wrap" hx-swap="outerHTML">
+  <table>
+    <thead>
+      <tr><th>Name</th><th>IP address</th><th>Status</th><th>Rate</th><th>Bytes in / out</th><th>Last seen (UTC)</th><th></th></tr>
+    </thead>
+    <tbody>
+      {% for node in nodes %}
+      <tr>
+        <td>{{ node.name }} <span class="muted">#{{ node.id }}</span></td>
+        <td>{{ node.ip_address }}</td>
+        <td>
+          {% if node.online %}<span class="status is-on">online</span>
+          {% else %}<span class="status is-off">offline</span>{% endif %}
+        </td>
+        <td class="muted">{{ node.stats.rate_bps | human_rate if node.stats else "-" }}</td>
+        <td class="muted">
+          {% if node.stats %}
+            {{ node.stats.bytes_in | human_bytes }} / {{ node.stats.bytes_out | human_bytes }}
+          {% else %}
+            no data
+          {% endif %}
+        </td>
+        <td class="muted">{{ node.last_seen_at or "never" }}</td>
+        <td>
+          <div class="actions">
+            <a href="/admin/nodes/{{ node.id }}" class="btn btn-secondary">View rules</a>
+            <button class="btn-danger-quiet"
+                    hx-delete="/admin/api/nodes/{{ node.id }}"
+                    hx-confirm="Delete node {{ node.name }} and all its rules? Its agent will be locked out (secret revoked)."
+                    hx-swap="none"
+                    hx-on::after-request="if(event.detail.successful) window.location.assign('/admin/nodes')">Delete</button>
+          </div>
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="7" class="muted">No nodes registered yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
 {% endblock %}

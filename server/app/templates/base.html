@@ -2,35 +2,189 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>{% block title %}GPM Admin{% endblock %}</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}GPM{% endblock %}</title>
   <script src="https://unpkg.com/htmx.org@1.9.12"></script>
   <script src="https://unpkg.com/htmx.org@1.9.12/dist/ext/json-enc.js"></script>
   <style>
-    body { font-family: system-ui, sans-serif; margin: 0; background: #f7f7f8; color: #1a1a1a; }
-    header { background: #1f2933; color: white; padding: 0.75rem 1.5rem; display: flex; align-items: center; gap: 1.5rem; }
-    header a { color: white; text-decoration: none; }
-    header a:hover { text-decoration: underline; }
-    header .brand { font-weight: 600; margin-right: auto; }
-    main { padding: 1.5rem; max-width: 960px; margin: 0 auto; }
-    table { width: 100%; border-collapse: collapse; background: white; box-shadow: 0 0 0 1px #e1e4e8; }
-    th, td { text-align: left; padding: 0.5rem 0.75rem; border-bottom: 1px solid #e1e4e8; }
-    th { background: #f0f2f4; }
-    button { cursor: pointer; }
-    .card { background: white; border: 1px solid #e1e4e8; border-radius: 6px; padding: 1rem; margin-bottom: 1rem; }
-    .error { color: #c0392b; }
-    .muted { color: #6b7280; font-size: 0.9em; }
-    .online { color: #15803d; font-weight: 600; }
-    .offline { color: #b91c1c; font-weight: 600; }
-    input, button { font-size: 1em; padding: 0.35rem 0.5rem; }
+    :root {
+      --bg: #f5f5f7;
+      --surface: #ffffff;
+      --border: #e3e3e6;
+      --text: #1d1d1f;
+      --text-muted: #6e6e73;
+      --accent: #0071e3;
+      --accent-hover: #0077ed;
+      --ok: #1d7a46;
+      --danger: #c3362a;
+      --radius: 10px;
+      --radius-sm: 6px;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue",
+                    "Segoe UI", Arial, sans-serif;
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      -webkit-font-smoothing: antialiased;
+      line-height: 1.5;
+    }
+
+    header {
+      background: rgba(255, 255, 255, 0.8);
+      backdrop-filter: saturate(180%) blur(12px);
+      border-bottom: 1px solid var(--border);
+      padding: 0 1.5rem;
+      height: 52px;
+      display: flex;
+      align-items: center;
+      gap: 1.75rem;
+      position: sticky;
+      top: 0;
+    }
+    header .brand { font-weight: 600; margin-right: auto; letter-spacing: -0.01em; }
+    header a { color: var(--text-muted); text-decoration: none; font-size: 0.92rem; }
+    header a:hover { color: var(--text); }
+
+    main { padding: 2.5rem 1.5rem; max-width: 880px; margin: 0 auto; }
+
+    h1 {
+      font-size: 1.6rem;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+      margin: 0 0 1.5rem;
+    }
+    h2 { font-size: 1rem; font-weight: 600; margin: 0 0 0.9rem; }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.25rem 1.5rem;
+      margin-bottom: 1.25rem;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+      font-size: 0.92rem;
+    }
+    th, td { text-align: left; padding: 0.65rem 0.9rem; border-bottom: 1px solid var(--border); }
+    thead th {
+      color: var(--text-muted);
+      font-weight: 500;
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      background: transparent;
+    }
+    tbody tr:last-child td { border-bottom: none; }
+    tbody tr:hover { background: #fafafa; }
+
+    .muted { color: var(--text-muted); font-size: 0.92em; }
+    .error {
+      color: var(--danger);
+      background: #fdecea;
+      border: 1px solid #f6c6c1;
+      border-radius: var(--radius-sm);
+      padding: 0.6rem 0.8rem;
+      font-size: 0.9rem;
+    }
+
+    code, pre code {
+      font-family: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+      font-size: 0.85em;
+      background: #f0f0f2;
+      border-radius: 4px;
+      padding: 0.1rem 0.35rem;
+    }
+    pre {
+      background: #f0f0f2;
+      border-radius: var(--radius-sm);
+      padding: 0.85rem 1rem;
+      overflow-x: auto;
+    }
+    pre code { background: none; padding: 0; }
+
+    /* Status: a small dot plus muted label, not a bold color block. */
+    .status { display: inline-flex; align-items: center; gap: 0.4rem; font-weight: 500; font-size: 0.92em; }
+    .status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+    .status.is-on::before { background: var(--ok); }
+    .status.is-on { color: var(--ok); }
+    .status.is-off::before { background: var(--text-muted); }
+    .status.is-off { color: var(--text-muted); }
+
+    label { display: block; font-size: 0.88rem; color: var(--text-muted); margin-bottom: 0.9rem; }
+    label > span, label > strong { display: block; margin-bottom: 0.3rem; color: var(--text); font-weight: 500; }
+
+    input[type="text"], input[type="password"], input[type="number"] {
+      width: 100%;
+      font-size: 0.95rem;
+      padding: 0.5rem 0.65rem;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      color: var(--text);
+    }
+    input:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(0, 113, 227, 0.15);
+    }
+
+    button, .btn {
+      font-size: 0.9rem;
+      font-weight: 500;
+      padding: 0.45rem 0.9rem;
+      border-radius: var(--radius-sm);
+      border: 1px solid transparent;
+      cursor: pointer;
+      background: var(--accent);
+      color: white;
+      transition: background-color 0.15s ease;
+    }
+    button:hover { background: var(--accent-hover); }
+
+    .btn-secondary {
+      background: var(--surface);
+      color: var(--text);
+      border-color: var(--border);
+    }
+    .btn-secondary:hover { background: #f0f0f2; }
+
+    .btn-quiet {
+      background: transparent;
+      color: var(--text-muted);
+      border: none;
+      padding: 0.3rem 0.5rem;
+    }
+    .btn-quiet:hover { color: var(--text); background: #f0f0f2; }
+
+    .btn-danger-quiet {
+      background: transparent;
+      color: var(--danger);
+      border: none;
+      padding: 0.3rem 0.5rem;
+    }
+    .btn-danger-quiet:hover { background: #fdecea; }
+
+    .actions { display: flex; gap: 0.4rem; flex-wrap: wrap; }
   </style>
 </head>
 <body>
   {% block nav %}
   <header>
-    <span class="brand">GPM Admin</span>
+    <span class="brand">GPM</span>
     <a href="/admin/nodes">Nodes</a>
     <a href="/admin/apikeys">API Keys</a>
-    <a href="/admin/logout">Logout</a>
+    <a href="/admin/logout">Log out</a>
   </header>
   {% endblock %}
   <main>

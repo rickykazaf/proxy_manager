@@ -1,79 +1,142 @@
 {% extends "base.html" %}
-{% block title %}Node {{ node.name }} - GPM Admin{% endblock %}
+{% block title %}{{ node.name }} - GPM{% endblock %}
 {% block content %}
-<p><a href="/admin/nodes">&larr; Back to nodes</a></p>
-<h1>{{ node.name }} <span class="muted">(id {{ node.id }}, {{ node.ip_address }})</span>
-  {% if node.online %}<span class="online">online</span>{% else %}<span class="offline">offline</span>{% endif %}</h1>
+<p><a href="/admin/nodes" class="muted">&larr; Nodes</a></p>
+<h1>
+  {{ node.name }} <span class="muted">#{{ node.id }} &middot; {{ node.ip_address }}</span>
+  {% if node.online %}<span class="status is-on">online</span>
+  {% else %}<span class="status is-off">offline</span>{% endif %}
+</h1>
 
 <!-- Hidden helper: mutating controls below click this after a successful
-     htmx request to refetch just the #rules-wrap fragment of this same
-     page, since the admin API routes they hit return JSON, not HTML. -->
+     htmx/fetch request to refetch just the #rules-wrap fragment of this
+     same page, since the admin API routes they hit return JSON, not HTML. -->
 <button id="rules-refresh" style="display:none" aria-hidden="true"
         hx-get="/admin/nodes/{{ node.id }}"
         hx-select="#rules-wrap"
         hx-target="#rules-wrap"
         hx-swap="outerHTML"></button>
 
-<div id="rules-wrap" hx-ext="json-enc">
+<div id="rules-wrap" hx-ext="json-enc"
+     hx-get="/admin/nodes/{{ node.id }}" hx-trigger="every 3s [shouldPollRules()]"
+     hx-select="#rules-wrap" hx-target="#rules-wrap" hx-swap="outerHTML">
   <div class="card">
     <h2>Add rule</h2>
     <form hx-post="/admin/api/nodes/{{ node.id }}/rules"
           hx-swap="none"
           hx-on::after-request="if(event.detail.successful) document.getElementById('rules-refresh').click()">
-      <p><label>Listen port <input type="number" name="listen_port" required min="1" max="65535"></label></p>
-      <p><label>Target host <input type="text" name="target_host" required></label></p>
-      <p><label>Target port <input type="number" name="target_port" required min="1" max="65535"></label></p>
-      <p><label>Username template <input type="text" name="username_template" value="user" required></label></p>
-      <p><label>Password template <input type="text" name="password_template" value="pass" required></label></p>
+      <label><span>Listen port</span><input type="number" name="listen_port" required min="1" max="65535"></label>
+      <label><span>Target host</span><input type="text" name="target_host" required></label>
+      <label><span>Target port</span><input type="number" name="target_port" required min="1" max="65535"></label>
+      <label><span>Username template</span><input type="text" name="username_template" value="user" required></label>
+      <label><span>Password template</span><input type="text" name="password_template" value="pass" required></label>
       <button type="submit">Add rule</button>
     </form>
+  </div>
+
+  <div class="actions" style="margin-bottom: 0.6rem;">
+    <button class="btn-secondary" onclick="bulkSetEnabled(true)">Enable selected</button>
+    <button class="btn-secondary" onclick="bulkSetEnabled(false)">Disable selected</button>
+    <button class="btn-danger-quiet" onclick="bulkDelete()">Delete selected</button>
   </div>
 
   <table>
     <thead>
       <tr>
+        <th><input type="checkbox" onchange="toggleAllRules(this)" aria-label="Select all"></th>
         <th>Listen port</th><th>Target</th><th>Enabled</th><th>Live</th>
-        <th>Rate</th><th>Bytes in / out</th><th>Connections</th><th></th>
+        <th>Rate</th><th>Bytes in / out</th><th>Conns</th><th></th>
       </tr>
     </thead>
     <tbody>
       {% for rule in rules %}
       <tr>
+        <td><input type="checkbox" class="rule-check" value="{{ rule.id }}"></td>
         <td>{{ rule.listen_port }}</td>
         <td>{{ rule.target_host }}:{{ rule.target_port }}</td>
-        <td>{{ "yes" if rule.enabled else "no" }}</td>
-        <td>{% if rule.live %}<span class="online">live</span>{% else %}<span class="offline">not live</span>{% endif %}</td>
-        <td>{% if rule.stats %}{{ "%.1f"|format(rule.stats.rate_bps / 1000) }} kbit/s{% else %}<span class="muted">-</span>{% endif %}</td>
+        <td class="muted">{{ "yes" if rule.enabled else "no" }}</td>
         <td>
+          {% if rule.live %}<span class="status is-on">live</span>
+          {% else %}<span class="status is-off">not live</span>{% endif %}
+        </td>
+        <td class="muted">{{ rule.stats.rate_bps | human_rate if rule.stats else "-" }}</td>
+        <td class="muted">
           {% if rule.stats %}
-            {{ rule.stats.bytes_in }} / {{ rule.stats.bytes_out }}
+            {{ rule.stats.bytes_in | human_bytes }} / {{ rule.stats.bytes_out | human_bytes }}
           {% else %}
-            <span class="muted">no data</span>
+            no data
           {% endif %}
         </td>
-        <td>{{ rule.stats.conn_count if rule.stats else 0 }}</td>
+        <td class="muted">{{ rule.stats.conn_count if rule.stats else 0 }}</td>
         <td>
-          {% if rule.enabled %}
-          <button hx-patch="/admin/api/rules/{{ rule.id }}"
-                  hx-vals='{"enabled": false}'
-                  hx-swap="none"
-                  hx-on::after-request="if(event.detail.successful) document.getElementById('rules-refresh').click()">Disable</button>
-          {% else %}
-          <button hx-patch="/admin/api/rules/{{ rule.id }}"
-                  hx-vals='{"enabled": true}'
-                  hx-swap="none"
-                  hx-on::after-request="if(event.detail.successful) document.getElementById('rules-refresh').click()">Enable</button>
-          {% endif %}
-          <button hx-delete="/admin/api/rules/{{ rule.id }}"
-                  hx-confirm="Delete this rule?"
-                  hx-swap="none"
-                  hx-on::after-request="if(event.detail.successful) document.getElementById('rules-refresh').click()">Delete</button>
+          <div class="actions">
+            {% if rule.enabled %}
+            <button class="btn-quiet"
+                    hx-patch="/admin/api/rules/{{ rule.id }}"
+                    hx-vals='{"enabled": false}'
+                    hx-swap="none"
+                    hx-on::after-request="if(event.detail.successful) document.getElementById('rules-refresh').click()">Disable</button>
+            {% else %}
+            <button class="btn-quiet"
+                    hx-patch="/admin/api/rules/{{ rule.id }}"
+                    hx-vals='{"enabled": true}'
+                    hx-swap="none"
+                    hx-on::after-request="if(event.detail.successful) document.getElementById('rules-refresh').click()">Enable</button>
+            {% endif %}
+            <button class="btn-danger-quiet"
+                    hx-delete="/admin/api/rules/{{ rule.id }}"
+                    hx-confirm="Delete this rule?"
+                    hx-swap="none"
+                    hx-on::after-request="if(event.detail.successful) document.getElementById('rules-refresh').click()">Delete</button>
+          </div>
         </td>
       </tr>
       {% else %}
-      <tr><td colspan="8" class="muted">No rules yet for this node.</td></tr>
+      <tr><td colspan="9" class="muted">No rules yet for this node.</td></tr>
       {% endfor %}
     </tbody>
   </table>
 </div>
+
+<script>
+  // Selection state lives only in the DOM (checked checkboxes), so it is
+  // naturally wiped whenever #rules-wrap is swapped out -- either by the
+  // 3s poll or by a refresh after a mutation. `shouldPollRules()` pauses
+  // the poll itself while anything is checked, so picking rules for a
+  // bulk action doesn't get reset out from under the user mid-click.
+  function selectedRuleIds() {
+    return Array.from(document.querySelectorAll(".rule-check:checked")).map((cb) => parseInt(cb.value, 10));
+  }
+
+  function shouldPollRules() {
+    return selectedRuleIds().length === 0;
+  }
+
+  function toggleAllRules(master) {
+    document.querySelectorAll(".rule-check").forEach((cb) => { cb.checked = master.checked; });
+  }
+
+  async function bulkDelete() {
+    const ruleIds = selectedRuleIds();
+    if (ruleIds.length === 0) return;
+    if (!confirm(`Delete ${ruleIds.length} rule(s)?`)) return;
+    await fetch("/admin/api/rules/bulk-delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ rule_ids: ruleIds }),
+    });
+    document.getElementById("rules-refresh").click();
+  }
+
+  async function bulkSetEnabled(enabled) {
+    const ruleIds = selectedRuleIds();
+    if (ruleIds.length === 0) return;
+    await fetch("/admin/api/rules/bulk-set-enabled", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ rule_ids: ruleIds, enabled: enabled }),
+    });
+    document.getElementById("rules-refresh").click();
+  }
+</script>
 {% endblock %}

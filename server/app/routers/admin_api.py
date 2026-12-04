@@ -170,6 +170,62 @@ def delete_rule(
     request.app.state.cache.refresh()
 
 
+class BulkRuleIdsRequest(BaseModel):
+    rule_ids: list[int] = Field(min_length=1)
+
+
+class BulkSetEnabledRequest(BulkRuleIdsRequest):
+    enabled: bool
+
+
+@router.post("/api/rules/bulk-delete")
+def bulk_delete_rules(
+    body: BulkRuleIdsRequest,
+    request: Request,
+    _admin: str = Depends(require_admin_session),
+) -> dict:
+    """Delete every rule_id given, skipping any that no longer exist (same
+    idempotent-delete semantics as the single-rule DELETE route)."""
+    conn = request.app.state.db_conn
+    deleted = sum(1 for rule_id in body.rule_ids if db.delete_rule(conn, rule_id))
+    request.app.state.cache.refresh()
+    return {"deleted": deleted}
+
+
+@router.post("/api/rules/bulk-set-enabled")
+def bulk_set_rules_enabled(
+    body: BulkSetEnabledRequest,
+    request: Request,
+    _admin: str = Depends(require_admin_session),
+) -> dict:
+    """Enable or disable every rule_id given, skipping any that don't exist.
+
+    Enabling runs the same duplicate-port guard as the single-rule PATCH
+    route, per rule -- a rule whose port now collides with another enabled
+    rule on the same node is skipped (not enabled) rather than failing the
+    whole batch.
+    """
+    conn = request.app.state.db_conn
+    updated = 0
+    skipped: list[int] = []
+    for rule_id in body.rule_ids:
+        existing = db.get_rule(conn, rule_id)
+        if existing is None:
+            continue
+        if body.enabled:
+            try:
+                _reject_duplicate_port(
+                    conn, existing["node_id"], existing["listen_port"], exclude_rule_id=rule_id
+                )
+            except HTTPException:
+                skipped.append(rule_id)
+                continue
+        db.update_rule(conn, rule_id, enabled=int(body.enabled))
+        updated += 1
+    request.app.state.cache.refresh()
+    return {"updated": updated, "skipped": skipped}
+
+
 class CreateApiKeyRequest(BaseModel):
     name: str = Field(min_length=1)
 

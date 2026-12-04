@@ -177,3 +177,57 @@ def test_create_rule_for_unknown_node_404(client):
     resp = client.post("/admin/api/nodes/99999/rules", cookies=admin_cookie(client),
                        json=_rule_body())
     assert resp.status_code == 404
+
+
+def test_bulk_delete_rules(client):
+    node_id = register_node(client, "n1")[0]
+    rule_a = create_rule_direct(client.app, node_id, 7878, "up.example.com", 1, enabled=1)
+    rule_b = create_rule_direct(client.app, node_id, 7879, "up.example.com", 1, enabled=1)
+    cookies = admin_cookie(client)
+    resp = client.post("/admin/api/rules/bulk-delete", cookies=cookies,
+                        json={"rule_ids": [rule_a, rule_b, 999999]})
+    assert resp.status_code == 200
+    assert resp.json()["deleted"] == 2  # 999999 never existed, not counted
+    assert client.get(f"/admin/api/nodes/{node_id}/rules", cookies=cookies).json() == []
+
+
+def test_bulk_delete_requires_admin(client):
+    resp = client.post("/admin/api/rules/bulk-delete", json={"rule_ids": [1]})
+    assert resp.status_code == 401
+
+
+def test_bulk_delete_rejects_empty_list(client):
+    resp = client.post("/admin/api/rules/bulk-delete", cookies=admin_cookie(client),
+                        json={"rule_ids": []})
+    assert resp.status_code == 422
+
+
+def test_bulk_set_enabled_disables_and_reenables(client):
+    node_id = register_node(client, "n1")[0]
+    rule_a = create_rule_direct(client.app, node_id, 7878, "up.example.com", 1, enabled=1)
+    rule_b = create_rule_direct(client.app, node_id, 7879, "up.example.com", 1, enabled=1)
+    cookies = admin_cookie(client)
+
+    resp = client.post("/admin/api/rules/bulk-set-enabled", cookies=cookies,
+                        json={"rule_ids": [rule_a, rule_b], "enabled": False})
+    assert resp.status_code == 200
+    assert resp.json() == {"updated": 2, "skipped": []}
+    rules = {r["id"]: r for r in client.get(
+        f"/admin/api/nodes/{node_id}/rules", cookies=cookies).json()}
+    assert rules[rule_a]["enabled"] == 0 and rules[rule_b]["enabled"] == 0
+
+    resp2 = client.post("/admin/api/rules/bulk-set-enabled", cookies=cookies,
+                         json={"rule_ids": [rule_a, rule_b], "enabled": True})
+    assert resp2.json() == {"updated": 2, "skipped": []}
+
+
+def test_bulk_set_enabled_skips_duplicate_port_clash(client):
+    node_id = register_node(client, "n1")[0]
+    # Same port on the same node: one enabled, one disabled.
+    kept_on = create_rule_direct(client.app, node_id, 7878, "up.example.com", 1, enabled=1)
+    clashing = create_rule_direct(client.app, node_id, 7878, "up.example.com", 1, enabled=0)
+    cookies = admin_cookie(client)
+    resp = client.post("/admin/api/rules/bulk-set-enabled", cookies=cookies,
+                        json={"rule_ids": [kept_on, clashing], "enabled": True})
+    assert resp.status_code == 200
+    assert resp.json() == {"updated": 1, "skipped": [clashing]}

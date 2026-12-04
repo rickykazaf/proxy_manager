@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}API Keys - GPM Admin{% endblock %}
+{% block title %}API Keys - GPM{% endblock %}
 {% block content %}
 <h1>API Keys</h1>
 
@@ -16,23 +16,27 @@
     <form hx-post="/admin/api/apikeys"
           hx-swap="none"
           hx-on::after-request="if(event.detail.successful) document.getElementById('apikeys-refresh').click()">
-      <p><label>Name <input type="text" name="name" required></label></p>
+      <label><span>Name</span><input type="text" name="name" required></label>
       <button type="submit">Create</button>
     </form>
   </div>
 
   <table>
-    <thead><tr><th>Name</th><th>Key</th><th>Created</th><th>Revoked</th><th></th></tr></thead>
+    <thead><tr><th>Name</th><th>Key</th><th>Created</th><th>Status</th><th></th></tr></thead>
     <tbody>
       {% for key in apikeys %}
       <tr>
         <td>{{ key.name }}</td>
         <td><code>{{ key.key }}</code></td>
-        <td>{{ key.created_at }}</td>
-        <td>{{ "yes" if key.revoked else "no" }}</td>
+        <td class="muted">{{ key.created_at }}</td>
+        <td>
+          {% if key.revoked %}<span class="status is-off">revoked</span>
+          {% else %}<span class="status is-on">active</span>{% endif %}
+        </td>
         <td>
           {% if not key.revoked %}
-          <button hx-delete="/admin/api/apikeys/{{ key.key }}"
+          <button class="btn-danger-quiet"
+                  hx-delete="/admin/api/apikeys/{{ key.key }}"
                   hx-confirm="Revoke this key?"
                   hx-swap="none"
                   hx-on::after-request="if(event.detail.successful) document.getElementById('apikeys-refresh').click()">Revoke</button>

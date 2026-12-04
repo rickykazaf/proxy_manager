@@ -92,6 +92,21 @@ def init_db(conn: sqlite3.Connection) -> None:
         )
     """)
 
+    # Per-rule, per-UTC-day traffic deltas. `rule_stats.bytes_in/out` above
+    # are cumulative counters (as gost reports them); this table instead
+    # accumulates the *delta* reported on each /report call into whichever
+    # day it arrived in, so "today's traffic" is answerable without ever
+    # resetting the lifetime counters.
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS rule_daily_traffic (
+            rule_id INTEGER NOT NULL,
+            day TEXT NOT NULL,
+            bytes_in INTEGER DEFAULT 0,
+            bytes_out INTEGER DEFAULT 0,
+            PRIMARY KEY (rule_id, day)
+        )
+    """)
+
     conn.commit()
 
 
@@ -137,6 +152,10 @@ def delete_node(conn: sqlite3.Connection, node_id: int) -> bool:
         cursor = conn.cursor()
         cursor.execute(
             "DELETE FROM rule_stats WHERE rule_id IN (SELECT id FROM rules WHERE node_id = ?)",
+            (node_id,),
+        )
+        cursor.execute(
+            "DELETE FROM rule_daily_traffic WHERE rule_id IN (SELECT id FROM rules WHERE node_id = ?)",
             (node_id,),
         )
         cursor.execute("DELETE FROM rules WHERE node_id = ?", (node_id,))
@@ -284,11 +303,12 @@ def confirm_rule_applied(
     return cursor.rowcount == 1
 
 
-def delete_rule(conn: sqlite3.Connection, rule_id: int) -> None:
-    """Delete a rule."""
+def delete_rule(conn: sqlite3.Connection, rule_id: int) -> bool:
+    """Delete a rule. Returns True if a row was actually removed."""
     cursor = conn.cursor()
     cursor.execute("DELETE FROM rules WHERE id = ?", (rule_id,))
     conn.commit()
+    return cursor.rowcount == 1
 
 
 def get_rule(conn: sqlite3.Connection, rule_id: int) -> dict | None:
@@ -372,3 +392,69 @@ def get_rule_stats(conn: sqlite3.Connection, rule_id: int) -> dict | None:
     cursor.execute("SELECT * FROM rule_stats WHERE rule_id = ?", (rule_id,))
     row = cursor.fetchone()
     return dict(row) if row else None
+
+
+def accumulate_daily_traffic(
+    conn: sqlite3.Connection,
+    rule_id: int,
+    day: str,
+    delta_bytes_in: int,
+    delta_bytes_out: int,
+) -> None:
+    """Add a traffic delta to `rule_id`'s running total for `day` (a UTC date string).
+
+    Deltas are expected to already be clamped to >= 0 by the caller (a
+    negative delta means gost's own counters reset, e.g. a restart -- not
+    that traffic went backwards).
+    """
+    cursor = conn.cursor()
+    cursor.execute(
+        """INSERT INTO rule_daily_traffic (rule_id, day, bytes_in, bytes_out)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(rule_id, day) DO UPDATE SET
+             bytes_in = bytes_in + excluded.bytes_in,
+             bytes_out = bytes_out + excluded.bytes_out""",
+        (rule_id, day, delta_bytes_in, delta_bytes_out),
+    )
+    conn.commit()
+
+
+def get_lifetime_traffic_totals(conn: sqlite3.Connection, node_id: int | None = None) -> dict:
+    """Sum lifetime `bytes_in`/`bytes_out` across rules, optionally scoped to one node."""
+    cursor = conn.cursor()
+    if node_id is None:
+        cursor.execute(
+            """SELECT COALESCE(SUM(bytes_in), 0), COALESCE(SUM(bytes_out), 0)
+               FROM rule_stats"""
+        )
+    else:
+        cursor.execute(
+            """SELECT COALESCE(SUM(rs.bytes_in), 0), COALESCE(SUM(rs.bytes_out), 0)
+               FROM rule_stats rs JOIN rules r ON r.id = rs.rule_id
+               WHERE r.node_id = ?""",
+            (node_id,),
+        )
+    bytes_in, bytes_out = cursor.fetchone()
+    return {"bytes_in": bytes_in, "bytes_out": bytes_out}
+
+
+def get_daily_traffic_totals(
+    conn: sqlite3.Connection, day: str, node_id: int | None = None
+) -> dict:
+    """Sum `day`'s `bytes_in`/`bytes_out` across rules, optionally scoped to one node."""
+    cursor = conn.cursor()
+    if node_id is None:
+        cursor.execute(
+            """SELECT COALESCE(SUM(bytes_in), 0), COALESCE(SUM(bytes_out), 0)
+               FROM rule_daily_traffic WHERE day = ?""",
+            (day,),
+        )
+    else:
+        cursor.execute(
+            """SELECT COALESCE(SUM(dt.bytes_in), 0), COALESCE(SUM(dt.bytes_out), 0)
+               FROM rule_daily_traffic dt JOIN rules r ON r.id = dt.rule_id
+               WHERE dt.day = ? AND r.node_id = ?""",
+            (day, node_id),
+        )
+    bytes_in, bytes_out = cursor.fetchone()
+    return {"bytes_in": bytes_in, "bytes_out": bytes_out}

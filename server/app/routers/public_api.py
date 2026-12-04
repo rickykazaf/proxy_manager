@@ -1,6 +1,7 @@
 import itertools
 
 from fastapi import APIRouter, Header, HTTPException, Request
+from fastapi.responses import PlainTextResponse
 
 from server.app.credentials import render_template
 
@@ -12,11 +13,12 @@ router = APIRouter(prefix="/api")
 _round_robin_counter = itertools.count()
 
 
-@router.get("/get_proxies")
+@router.get("/get_proxies", response_model=None)
 def get_proxies(
     request: Request,
     x_api_key: str | None = Header(default=None, alias="X-Api-Key"),
-) -> dict:
+    type: str | None = None,  # noqa: A002 - "type" is the wire query param name
+) -> dict | PlainTextResponse:
     cache = request.app.state.cache
 
     # Always check against the cache's valid-apikey set (refreshed
@@ -44,4 +46,11 @@ def get_proxies(
     password = render_template(entry.password_template)
 
     proxy = f"{username}:{password}@{entry.ip_address}:{entry.listen_port}"
+
+    # ?type=txt returns the bare "user:pass@ip:port" string as plain text
+    # instead of the default {"proxy": "..."} JSON -- some callers (e.g.
+    # scripts/tools that just want the string to plug straight into a
+    # proxy config) ask for this as their default format.
+    if type == "txt":
+        return PlainTextResponse(proxy)
     return {"proxy": proxy}
