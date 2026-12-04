@@ -2,6 +2,7 @@ import secrets
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
 
 from server.app import auth, config, db
 
@@ -28,3 +29,79 @@ def create_register_token(request: Request, _admin: str = Depends(require_admin_
     expires_at = (datetime.utcnow() + timedelta(seconds=config.TOKEN_TTL_SECONDS)).isoformat()
     db.create_register_token(conn, token, expires_at)
     return {"token": token, "expires_at": expires_at}
+
+
+class CreateRuleRequest(BaseModel):
+    listen_port: int = Field(ge=1, le=65535)
+    target_host: str = Field(min_length=1)
+    target_port: int = Field(ge=1, le=65535)
+    username_template: str
+    password_template: str
+
+
+class UpdateRuleRequest(BaseModel):
+    listen_port: int | None = Field(default=None, ge=1, le=65535)
+    target_host: str | None = Field(default=None, min_length=1)
+    target_port: int | None = Field(default=None, ge=1, le=65535)
+    username_template: str | None = None
+    password_template: str | None = None
+    enabled: bool | None = None
+
+
+@router.post("/api/nodes/{node_id}/rules", status_code=201)
+def create_rule(
+    node_id: int,
+    body: CreateRuleRequest,
+    request: Request,
+    _admin: str = Depends(require_admin_session),
+) -> dict:
+    conn = request.app.state.db_conn
+    rule_id = db.create_rule(
+        conn,
+        node_id,
+        body.listen_port,
+        body.target_host,
+        body.target_port,
+        body.username_template,
+        body.password_template,
+    )
+    request.app.state.cache.refresh()
+    return db.get_rule(conn, rule_id)
+
+
+@router.get("/api/nodes/{node_id}/rules")
+def list_rules(
+    node_id: int,
+    request: Request,
+    _admin: str = Depends(require_admin_session),
+) -> list[dict]:
+    conn = request.app.state.db_conn
+    return db.list_rules(conn, node_id=node_id)
+
+
+@router.patch("/api/rules/{rule_id}")
+def update_rule(
+    rule_id: int,
+    body: UpdateRuleRequest,
+    request: Request,
+    _admin: str = Depends(require_admin_session),
+) -> dict:
+    conn = request.app.state.db_conn
+    fields = body.model_dump(exclude_unset=True)
+    if "enabled" in fields:
+        fields["enabled"] = int(fields["enabled"])
+    if fields:
+        db.update_rule(conn, rule_id, **fields)
+    request.app.state.cache.refresh()
+    return db.get_rule(conn, rule_id)
+
+
+@router.delete("/api/rules/{rule_id}", status_code=204)
+def delete_rule(
+    rule_id: int,
+    request: Request,
+    _admin: str = Depends(require_admin_session),
+) -> None:
+    conn = request.app.state.db_conn
+    db.delete_rule(conn, rule_id)
+    request.app.state.cache.refresh()

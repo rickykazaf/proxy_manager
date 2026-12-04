@@ -1,0 +1,43 @@
+from server.tests.helpers import admin_cookie, create_rule_direct, register_node
+
+
+def test_create_rule_validates_ports(client):
+    node_id = register_node(client, "n1")[0]
+    resp = client.post(f"/admin/api/nodes/{node_id}/rules", cookies=admin_cookie(client),
+                        json={"listen_port": 70000, "target_host": "up.example.com",
+                              "target_port": 10000, "username_template": "u",
+                              "password_template": "p"})
+    assert resp.status_code == 422
+
+
+def test_create_then_get_rule(client):
+    node_id = register_node(client, "n1")[0]
+    resp = client.post(f"/admin/api/nodes/{node_id}/rules", cookies=admin_cookie(client),
+                        json={"listen_port": 7878, "target_host": "up.example.com",
+                              "target_port": 10000, "username_template": "u",
+                              "password_template": "p"})
+    assert resp.status_code == 201
+    rule_id = resp.json()["id"]
+    resp2 = client.get(f"/admin/api/nodes/{node_id}/rules", cookies=admin_cookie(client))
+    assert rule_id in [r["id"] for r in resp2.json()]
+
+
+def test_patch_rule_disables_it(client):
+    node_id = register_node(client, "n1")[0]
+    rule_id = create_rule_direct(client.app, node_id, 7878, "up.example.com", 10000, enabled=1)
+    resp = client.patch(f"/admin/api/rules/{rule_id}", cookies=admin_cookie(client),
+                         json={"enabled": False})
+    assert resp.status_code == 200 and resp.json()["enabled"] in (0, False)
+
+
+def test_delete_rule(client):
+    node_id = register_node(client, "n1")[0]
+    rule_id = create_rule_direct(client.app, node_id, 7878, "up.example.com", 10000, enabled=1)
+    resp = client.delete(f"/admin/api/rules/{rule_id}", cookies=admin_cookie(client))
+    assert resp.status_code == 204
+
+
+def test_rules_api_requires_admin(client):
+    node_id = register_node(client, "n1")[0]
+    resp = client.get(f"/admin/api/nodes/{node_id}/rules")  # no cookie
+    assert resp.status_code == 401
