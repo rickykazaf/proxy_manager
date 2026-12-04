@@ -108,3 +108,40 @@ def delete_rule(
     conn = request.app.state.db_conn
     db.delete_rule(conn, rule_id)
     request.app.state.cache.refresh()
+
+
+class CreateApiKeyRequest(BaseModel):
+    name: str = Field(min_length=1)
+
+
+@router.post("/api/apikeys", status_code=201)
+def create_apikey(
+    body: CreateApiKeyRequest,
+    request: Request,
+    _admin: str = Depends(require_admin_session),
+) -> dict:
+    conn = request.app.state.db_conn
+    key = secrets.token_urlsafe(24)
+    db.create_apikey(conn, key, body.name)
+    request.app.state.cache.refresh()
+    return {"key": key, "name": body.name}
+
+
+@router.get("/api/apikeys")
+def list_apikeys(
+    request: Request,
+    _admin: str = Depends(require_admin_session),
+) -> list[dict]:
+    conn = request.app.state.db_conn
+    return db.list_apikeys(conn)
+
+
+@router.delete("/api/apikeys/{key}", status_code=204)
+def revoke_apikey(
+    key: str,
+    request: Request,
+    _admin: str = Depends(require_admin_session),
+) -> None:
+    conn = request.app.state.db_conn
+    db.revoke_apikey(conn, key)
+    request.app.state.cache.refresh()

@@ -47,3 +47,23 @@ def test_patch_nonexistent_rule_returns_404(client):
     resp = client.patch("/admin/api/rules/99999", cookies=admin_cookie(client),
                          json={"enabled": False})
     assert resp.status_code == 404
+
+
+def test_create_and_revoke_apikey(client):
+    resp = client.post("/admin/api/apikeys", cookies=admin_cookie(client), json={"name": "demo"})
+    assert resp.status_code == 201
+    key = resp.json()["key"]
+    resp2 = client.delete(f"/admin/api/apikeys/{key}", cookies=admin_cookie(client))
+    assert resp2.status_code == 204
+
+
+def test_list_apikeys(client):
+    client.post("/admin/api/apikeys", cookies=admin_cookie(client), json={"name": "demo"})
+    resp = client.get("/admin/api/apikeys", cookies=admin_cookie(client))
+    assert resp.status_code == 200
+    assert any(entry["name"] == "demo" for entry in resp.json())
+
+
+def test_apikeys_require_admin(client):
+    resp = client.get("/admin/api/apikeys")
+    assert resp.status_code == 401

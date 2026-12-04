@@ -1,8 +1,10 @@
 import importlib
+import secrets
+from datetime import datetime, timedelta
 
 from fastapi.testclient import TestClient
 
-from server.app import db
+from server.app import config, db
 
 # Must match the `GPM_ADMIN_PASSWORD` set by the `client` fixture in
 # conftest.py.
@@ -39,12 +41,31 @@ def register_node(client: TestClient, name: str) -> tuple[int, str]:
 
     Mints a register token via `POST /admin/api/register-tokens` (as
     admin), then redeems it via `POST /api/register`.
+
+    Patches the node's `ip_address` and `last_seen_at` directly afterward:
+    under this project's installed `starlette.testclient.TestClient`, the
+    ASGI scope always reports the connecting client as the literal string
+    `"testclient"` (not a real IP) with no supported override hook, and
+    `POST /api/register` itself never stamps `last_seen_at` (only a real
+    heartbeat via `/desired-state` or `/report` does -- see
+    `server/app/routers/node_api.py`). Callers that need an "offline" node
+    instead use `age_node_past_threshold` to move `last_seen_at`
+    backwards from this baseline.
     """
     token_resp = client.post("/admin/api/register-tokens", cookies=admin_cookie(client))
     token = token_resp.json()["token"]
     resp = client.post("/api/register", json={"token": token, "name": name})
     body = resp.json()
-    return body["node_id"], body["node_secret"]
+    node_id = body["node_id"]
+
+    conn = client.app.state.db_conn
+    conn.execute(
+        "UPDATE nodes SET ip_address = ?, last_seen_at = ? WHERE id = ?",
+        ("10.0.0.1", datetime.utcnow().isoformat(), node_id),
+    )
+    conn.commit()
+
+    return node_id, body["node_secret"]
 
 
 def create_rule_direct(
@@ -75,3 +96,35 @@ def create_rule_direct(
     if enabled != 1:
         db.update_rule(conn, rule_id, enabled=enabled)
     return rule_id
+
+
+def create_apikey_direct(app, name: str) -> str:
+    """Create an apikey directly against `app.state.db_conn`, bypassing any API.
+
+    Returns the generated key. Does NOT refresh `app.state.cache` -- callers
+    that need the key to be visible to `get_proxies` must call
+    `app.state.cache.refresh()` themselves.
+    """
+    conn = app.state.db_conn
+    key = secrets.token_urlsafe(24)
+    db.create_apikey(conn, key, name)
+    return key
+
+
+def revoke_apikey_direct(app, key: str) -> None:
+    """Revoke an apikey directly against `app.state.db_conn`, bypassing any API.
+
+    Does NOT refresh `app.state.cache`.
+    """
+    conn = app.state.db_conn
+    db.revoke_apikey(conn, key)
+
+
+def age_node_past_threshold(app, node_id: int) -> None:
+    """Set a node's `last_seen_at` to a timestamp older than
+    `config.ONLINE_THRESHOLD_SECONDS` before the real current time, so the
+    cache's (real-clock) `refresh()` treats the node as offline.
+    """
+    conn = app.state.db_conn
+    stale = datetime.utcnow() - timedelta(seconds=config.ONLINE_THRESHOLD_SECONDS + 5)
+    db.touch_node_last_seen(conn, node_id, stale.isoformat())
