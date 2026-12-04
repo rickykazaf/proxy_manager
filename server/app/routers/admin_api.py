@@ -2,9 +2,10 @@ import secrets
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from server.app import auth, config, db
+from server.app.credentials import validate_template
 
 router = APIRouter(prefix="/admin")
 
@@ -42,6 +43,13 @@ class CreateRuleRequest(BaseModel):
     username_template: str
     password_template: str
 
+    @field_validator("username_template", "password_template")
+    @classmethod
+    def _check_template(cls, value: str) -> str:
+        # ValueError -> FastAPI 422 with this message.
+        validate_template(value)
+        return value
+
 
 class UpdateRuleRequest(BaseModel):
     listen_port: int | None = Field(default=None, ge=1, le=65535)
@@ -50,6 +58,13 @@ class UpdateRuleRequest(BaseModel):
     username_template: str | None = None
     password_template: str | None = None
     enabled: bool | None = None
+
+    @field_validator("username_template", "password_template")
+    @classmethod
+    def _check_template(cls, value: str | None) -> str | None:
+        if value is not None:
+            validate_template(value)
+        return value
 
 
 @router.post("/api/nodes/{node_id}/rules", status_code=201)

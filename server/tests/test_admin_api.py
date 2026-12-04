@@ -67,3 +67,37 @@ def test_list_apikeys(client):
 def test_apikeys_require_admin(client):
     resp = client.get("/admin/api/apikeys")
     assert resp.status_code == 401
+
+
+def _rule_body(**overrides):
+    body = {"listen_port": 7878, "target_host": "up.example.com", "target_port": 10000,
+            "username_template": "u", "password_template": "p"}
+    body.update(overrides)
+    return body
+
+
+def test_create_rule_rejects_inverted_placeholder_range(client):
+    node_id = register_node(client, "n1")[0]
+    resp = client.post(f"/admin/api/nodes/{node_id}/rules", cookies=admin_cookie(client),
+                       json=_rule_body(username_template="user-{eng:8-6}"))
+    assert resp.status_code == 422
+    assert "greater than maximum" in resp.text
+
+
+def test_create_rule_rejects_oversized_placeholder(client):
+    node_id = register_node(client, "n1")[0]
+    resp = client.post(f"/admin/api/nodes/{node_id}/rules", cookies=admin_cookie(client),
+                       json=_rule_body(password_template="{num:1-99999999}"))
+    assert resp.status_code == 422
+    assert "exceeds the limit" in resp.text
+
+
+def test_patch_rule_rejects_bad_template(client):
+    node_id = register_node(client, "n1")[0]
+    rule_id = create_rule_direct(client.app, node_id, 7878, "up.example.com", 10000)
+    resp = client.patch(f"/admin/api/rules/{rule_id}", cookies=admin_cookie(client),
+                        json={"username_template": "{eng:8-6}"})
+    assert resp.status_code == 422
+    resp = client.patch(f"/admin/api/rules/{rule_id}", cookies=admin_cookie(client),
+                        json={"password_template": "{num:1-500}"})
+    assert resp.status_code == 422
