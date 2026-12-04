@@ -4,8 +4,10 @@ These run against local stub HTTP servers built on Python's stdlib
 ``http.server``, shaped after gost v3's *published* wire contract (see
 the module docstring of ``gost_agent.gost_client`` for sources):
 
-- the Web API (``GET/POST /config/services`` returning/accepting the
-  swagger ``serviceList``/``ServiceConfig`` shapes, ``DELETE
+- the Web API (``GET /config/services`` returning the ``serviceList``
+  wrapped in gost's ``{"data": ...}`` Response envelope, exactly as
+  go-gost/x's ``getServiceList`` handler emits it; ``POST
+  /config/services`` accepting a ``ServiceConfig``; ``DELETE
   /config/services/{name}``), and
 - the separate Prometheus ``/metrics`` listener, using gost's real
   metric names and ``{host, service}`` labels.
@@ -20,6 +22,7 @@ import http.server
 import json
 import threading
 import time
+import urllib.request
 from urllib.parse import unquote, urlparse
 
 import pytest
@@ -59,7 +62,17 @@ class _StubGostHandler(http.server.BaseHTTPRequestHandler):
         if path == "/config/services":
             services = self.server.services_response
             # gost serializes an empty Go slice as `null`.
-            self._send_json(200, {"count": len(services), "list": services or None})
+            service_list = {"count": len(services), "list": services or None}
+            if self.server.services_unwrapped:
+                # Hypothetical older/alternate shape, only for the
+                # client's fallback path.
+                self._send_json(200, service_list)
+            else:
+                # Real gost (go-gost/x api/config_service.go
+                # getServiceList) wraps the serviceList in its generic
+                # `Response{Code, Msg, Data}` envelope, so `list` is
+                # nested under `data`, NOT at the top level.
+                self._send_json(200, {"data": service_list})
         elif path == "/metrics" and self.server.serves_metrics:
             if self.server.metrics_delay:
                 time.sleep(self.server.metrics_delay)
@@ -89,6 +102,7 @@ class _StubGostServer(http.server.HTTPServer):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.services_response = []
+        self.services_unwrapped = False
         self.metrics_text = ""
         self.serves_metrics = False
         self.metrics_delay = 0
@@ -141,19 +155,42 @@ def stub_metrics_server():
         _stop_stub(server, thread)
 
 
-def test_list_services_parses_response(stub_gost_server):
-    service = {"name": "rule-1", "addr": ":7878", "handler": {"type": "tcp"},
-               "listener": {"type": "tcp"},
-               "forwarder": {"nodes": [{"name": "rule-1-target", "addr": "up:1"}]}}
-    stub_gost_server.set_services_response([service])
+_SERVICE = {"name": "rule-1", "addr": ":7878", "handler": {"type": "tcp"},
+            "listener": {"type": "tcp"},
+            "forwarder": {"nodes": [{"name": "rule-1-target", "addr": "up:1"}]}}
+
+
+def test_stub_serves_real_gost_data_envelope(stub_gost_server):
+    """Guard the stub itself: real gost nests `list` under `data`. If the
+    stub ever drifts back to an unwrapped shape, the client tests below
+    would stop proving anything about the real wire format."""
+    stub_gost_server.set_services_response([_SERVICE])
+    with urllib.request.urlopen(f"{stub_gost_server.url}/config/services") as resp:
+        payload = json.loads(resp.read())
+    assert "list" not in payload
+    assert payload["data"] == {"count": 1, "list": [_SERVICE]}
+
+
+def test_list_services_unwraps_gost_data_envelope(stub_gost_server):
+    """Regression: gost returns {"data": {"count": N, "list": [...]}};
+    reading top-level `list` always yields [] against real gost."""
+    second = dict(_SERVICE, name="rule-2", addr=":7879")
+    stub_gost_server.set_services_response([_SERVICE, second])
     client = GostClient(stub_gost_server.url)
-    assert client.list_services() == [service]
+    assert client.list_services() == [_SERVICE, second]
 
 
 def test_list_services_handles_null_list(stub_gost_server):
     stub_gost_server.set_services_response([])
     client = GostClient(stub_gost_server.url)
     assert client.list_services() == []
+
+
+def test_list_services_falls_back_to_unwrapped_shape(stub_gost_server):
+    stub_gost_server.services_unwrapped = True
+    stub_gost_server.set_services_response([_SERVICE])
+    client = GostClient(stub_gost_server.url)
+    assert client.list_services() == [_SERVICE]
 
 
 def test_add_service_sends_gost_service_config(stub_gost_server):

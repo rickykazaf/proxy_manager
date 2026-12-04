@@ -12,8 +12,15 @@ Wire shapes used below were checked (2026-12-04) against gost's own
 published docs:
 
 - Web API swagger spec: https://api.gost.run/docs/swagger.yaml
-  * ``GET  /config/services``        -> ``serviceList``:
-    ``{"count": <int>, "list": [<ServiceConfig>, ...]}``
+  * ``GET  /config/services``        -> ``serviceList`` WRAPPED in gost's
+    generic ``Response{code, msg, data}`` envelope, i.e. on the wire:
+    ``{"data": {"count": <int>, "list": [<ServiceConfig>, ...]}}``.
+    (The swagger ``in: body Data serviceList`` annotation makes it look
+    unwrapped; it is not -- confirmed against go-gost/x v0.5.5 and master
+    ``api/config_service.go`` ``getServiceList``, which does
+    ``ctx.JSON(200, Response{Data: serviceList{...}})``.) This endpoint
+    does NOT exist in go-gost/x v0.3.1 (gost v3.0.0); it is present from
+    gost v3.1.0 (go-gost/x v0.5.5), hence the install script's pin.
   * ``POST /config/services``        body: ``ServiceConfig``
   * ``DELETE /config/services/{service}`` -- delete by service name
   * ``ServiceConfig`` has ``name``, ``addr``, ``handler`` (HandlerConfig,
@@ -29,8 +36,8 @@ published docs:
   there is no ``direction`` label and no ``gost_service_connections_total``.
 
 STILL TO RE-VERIFY on a real box before the deferred manual VM test:
-these shapes come from gost's published docs, not from exercising a real
-gost binary in this sandbox. Run the pinned binary (``gost -V``), then
+these shapes come from gost's published docs and Go source, not from
+exercising a real gost binary in this sandbox. Run the pinned binary (``gost -V``), then
 ``curl http://127.0.0.1:18080/config/services`` after the agent has added
 a rule and ``curl http://127.0.0.1:9000/metrics`` after pushing some
 traffic through it, and confirm both match what this module parses.
@@ -123,8 +130,13 @@ class GostClient:
         """
         raw = self._request(self.api_base_url, "GET", "/config/services")
         payload = json.loads(raw.decode("utf-8"))
+        # Real gost wraps the serviceList in its generic Response envelope:
+        # {"data": {"count": N, "list": [...]}} (go-gost/x
+        # api/config_service.go getServiceList). Fall back to a top-level
+        # `list` only for resilience against other gost API versions.
+        service_list = payload.get("data") or payload
         # gost returns `"list": null` (Go nil slice) when there are no services.
-        return payload.get("list") or []
+        return service_list.get("list") or []
 
     def add_service(
         self, name: str, listen_port: int, target_host: str, target_port: int

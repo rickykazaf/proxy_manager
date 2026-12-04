@@ -59,7 +59,12 @@
 
 set -euo pipefail
 
-GOST_VERSION="${GOST_VERSION:-3.0.0}"
+# Must be >= 3.1.0: the agent relies on `GET /config/services`, which gost
+# v3.0.0 (go-gost/x v0.3.1) does not register at all; it exists from
+# v3.1.0 (go-gost/x v0.5.5). Verified 2026-12-04 from source and by
+# downloading gost_3.1.0_linux_amd64.tar.gz: same asset naming as 3.0.0,
+# `gost` binary at the archive root, `-api`/`-metrics` flags present.
+GOST_VERSION="${GOST_VERSION:-3.1.0}"
 GOST_TARBALL_URL="https://github.com/go-gost/gost/releases/download/v${GOST_VERSION}/gost_${GOST_VERSION}_linux_amd64.tar.gz"
 
 CENTRAL_URL=""
