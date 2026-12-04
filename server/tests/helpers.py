@@ -2,6 +2,8 @@ import importlib
 
 from fastapi.testclient import TestClient
 
+from server.app import db
+
 # Must match the `GPM_ADMIN_PASSWORD` set by the `client` fixture in
 # conftest.py.
 ADMIN_PASSWORD = "test-admin-password"
@@ -30,3 +32,46 @@ def admin_cookie(client: TestClient) -> dict:
     auth = importlib.import_module("server.app.auth")
     token = auth.create_session_token("admin")
     return {auth.SESSION_COOKIE_NAME: token}
+
+
+def register_node(client: TestClient, name: str) -> tuple[int, str]:
+    """Register a fresh node and return `(node_id, node_secret)`.
+
+    Mints a register token via `POST /admin/api/register-tokens` (as
+    admin), then redeems it via `POST /api/register`.
+    """
+    token_resp = client.post("/admin/api/register-tokens", cookies=admin_cookie(client))
+    token = token_resp.json()["token"]
+    resp = client.post("/api/register", json={"token": token, "name": name})
+    body = resp.json()
+    return body["node_id"], body["node_secret"]
+
+
+def create_rule_direct(
+    app,
+    node_id: int,
+    listen_port: int,
+    target_host: str,
+    target_port: int,
+    username_template: str = "u",
+    password_template: str = "p",
+    enabled: int = 1,
+) -> int:
+    """Create a rule directly against `app.state.db_conn`, bypassing any API.
+
+    Returns the new `rule_id`. `enabled` defaults to `1` (matching the
+    `rules` table's default); pass `0` to create a disabled rule.
+    """
+    conn = app.state.db_conn
+    rule_id = db.create_rule(
+        conn,
+        node_id,
+        listen_port,
+        target_host,
+        target_port,
+        username_template,
+        password_template,
+    )
+    if enabled != 1:
+        db.update_rule(conn, rule_id, enabled=enabled)
+    return rule_id

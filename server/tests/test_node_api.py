@@ -6,7 +6,7 @@ from datetime import datetime
 from fastapi.testclient import TestClient
 
 from server.app import db
-from server.tests.helpers import admin_cookie
+from server.tests.helpers import admin_cookie, create_rule_direct, register_node
 
 
 def test_register_with_valid_token(client):
@@ -78,3 +78,31 @@ def test_background_cache_refresh_loop_picks_up_new_rule_without_manual_refresh(
 
         active_rule_ids = {e.rule_id for e in test_client.app.state.cache.get_active_entries()}
         assert rule_id in active_rule_ids
+
+
+def test_desired_state_returns_only_enabled_rules(client):
+    node_id, secret = register_node(client, "n1")
+    create_rule_direct(client.app, node_id, 7878, "up.example.com", 10000, enabled=1)
+    disabled_id = create_rule_direct(client.app, node_id, 7979, "up2.example.com", 10001, enabled=0)
+    resp = client.get(f"/api/nodes/{node_id}/desired-state",
+                       headers={"Authorization": f"Bearer {secret}"})
+    rule_ids = {r["rule_id"] for r in resp.json()["rules"]}
+    assert disabled_id not in rule_ids
+    assert resp.status_code == 200
+
+
+def test_desired_state_rejects_wrong_secret(client):
+    node_id, _ = register_node(client, "n1")
+    resp = client.get(f"/api/nodes/{node_id}/desired-state",
+                       headers={"Authorization": "Bearer wrong"})
+    assert resp.status_code == 401
+
+
+def test_report_updates_stats_and_last_seen(client):
+    node_id, secret = register_node(client, "n1")
+    rule_id = create_rule_direct(client.app, node_id, 7878, "up.example.com", 10000, enabled=1)
+    resp = client.post(f"/api/nodes/{node_id}/report",
+                        headers={"Authorization": f"Bearer {secret}"},
+                        json={"rule_stats": [{"rule_id": rule_id, "bytes_in": 10,
+                                               "bytes_out": 20, "conn_count": 1, "rate_bps": 2.0}]})
+    assert resp.status_code == 204
