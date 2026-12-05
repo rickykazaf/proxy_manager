@@ -172,3 +172,40 @@ def test_node_detail_edit_form_prefilled_with_current_config(client):
     assert 'value="up.example.com"' in resp.text
     assert 'value="u-{session}"' in resp.text
     assert 'value="p-{num:4-4}"' in resp.text
+
+
+def test_rule_templates_page_requires_admin(client):
+    resp = client.get("/admin/rule-templates", follow_redirects=False)
+    assert resp.status_code in (302, 303)
+
+
+def test_rule_templates_page_lists_created_template(client):
+    client.post("/admin/login", data={"username": ADMIN_USERNAME, "password": ADMIN_PASSWORD})
+    cookies = admin_cookie(client)
+    items = [
+        {"listen_port": 8000 + i, "target_host": "up.example.com", "target_port": 10000 + i,
+         "username_template": "u", "password_template": "p"}
+        for i in range(3)
+    ]
+    client.post("/admin/api/rule-templates", cookies=cookies, json={"name": "preset-a", "items": items})
+    resp = client.get("/admin/rule-templates")
+    assert resp.status_code == 200
+    assert "preset-a" in resp.text
+    assert "8000&rarr;up.example.com:10000" in resp.text
+
+
+def test_nodes_page_shows_apply_template_control_only_when_templates_exist(client):
+    client.post("/admin/login", data={"username": ADMIN_USERNAME, "password": ADMIN_PASSWORD})
+    resp_without = client.get("/admin/nodes")
+    assert 'id="apply-template-select"' not in resp_without.text
+
+    items = [
+        {"listen_port": 8000 + i, "target_host": "up.example.com", "target_port": 10000 + i,
+         "username_template": "u", "password_template": "p"}
+        for i in range(3)
+    ]
+    client.post("/admin/api/rule-templates", cookies=admin_cookie(client),
+               json={"name": "preset-a", "items": items})
+    resp_with = client.get("/admin/nodes")
+    assert "apply-template-select" in resp_with.text
+    assert "preset-a" in resp_with.text

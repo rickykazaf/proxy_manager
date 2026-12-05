@@ -21,6 +21,42 @@
     </form>
   </div>
 
+  {% set active_keys = apikeys | selectattr("revoked", "equalto", 0) | list %}
+  <div class="card">
+    <h2>获取代理预览</h2>
+    {% if active_keys %}
+    <div style="display:flex; gap:0.75rem; align-items:flex-end; flex-wrap:wrap;">
+      <label style="margin-bottom:0; flex: 0 0 auto;"><span>选择密钥</span>
+        <select id="preview-key-select" onchange="updateProxyPreview()" style="width:auto;">
+          {% for key in active_keys %}
+          <option value="{{ key.key }}">{{ key.name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label style="margin-bottom:0; flex: 1 1 320px;"><span>get_proxies 命令(点击右侧按钮复制)</span>
+        <input type="text" id="preview-command" readonly style="font-family: 'SF Mono', ui-monospace, Menlo, Consolas, monospace; font-size: 0.82rem;">
+      </label>
+      <button type="button" class="btn-secondary" onclick="copyProxyPreview()">复制</button>
+    </div>
+    <script>
+      function updateProxyPreview() {
+        const select = document.getElementById("preview-key-select");
+        const key = select.value;
+        const centralUrl = {{ central_url | tojson }};
+        document.getElementById("preview-command").value =
+          `curl -H "X-Api-Key: ${key}" "${centralUrl}/api/get_proxies?type=txt"`;
+      }
+      async function copyProxyPreview() {
+        const input = document.getElementById("preview-command");
+        await navigator.clipboard.writeText(input.value);
+      }
+      updateProxyPreview();
+    </script>
+    {% else %}
+    <p class="muted">还没有可用的密钥,创建一个之后这里会显示可直接复制的调用命令。</p>
+    {% endif %}
+  </div>
+
   <div class="table-scroll">
   <table>
     <thead><tr><th>名称</th><th>密钥</th><th>创建时间</th><th>状态</th><th></th></tr></thead>

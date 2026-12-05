@@ -109,3 +109,42 @@ def test_delete_node_removes_hourly_traffic_rows(tmp_path):
     db.accumulate_hourly_traffic(conn, rule_id, "2026-01-01T09", 100, 200)
     db.delete_node(conn, node_id)
     assert db.get_daily_traffic_totals(conn, "2026-01-01") == {"bytes_in": 0, "bytes_out": 0}
+
+
+def _template_items(n=3):
+    return [
+        {"listen_port": 8000 + i, "target_host": "up.example.com", "target_port": 10000 + i,
+         "username_template": "u", "password_template": "p"}
+        for i in range(n)
+    ]
+
+
+def test_create_and_list_rule_template(tmp_path):
+    conn = db.get_connection(str(tmp_path / "t.db")); db.init_db(conn)
+    template_id = db.create_rule_template(conn, "preset-a", _template_items(3))
+    templates = db.list_rule_templates(conn)
+    assert len(templates) == 1
+    assert templates[0]["id"] == template_id
+    assert templates[0]["name"] == "preset-a"
+    assert len(templates[0]["items"]) == 3
+    assert templates[0]["items"][0]["listen_port"] == 8000
+
+
+def test_get_rule_template_returns_none_when_missing(tmp_path):
+    conn = db.get_connection(str(tmp_path / "t.db")); db.init_db(conn)
+    assert db.get_rule_template(conn, 999) is None
+
+
+def test_delete_rule_template_removes_items_too(tmp_path):
+    conn = db.get_connection(str(tmp_path / "t.db")); db.init_db(conn)
+    template_id = db.create_rule_template(conn, "preset-a", _template_items(3))
+    assert db.delete_rule_template(conn, template_id) is True
+    assert db.get_rule_template(conn, template_id) is None
+    cursor = conn.cursor()
+    cursor.execute("SELECT COUNT(*) FROM rule_template_items WHERE template_id = ?", (template_id,))
+    assert cursor.fetchone()[0] == 0
+
+
+def test_delete_rule_template_returns_false_when_missing(tmp_path):
+    conn = db.get_connection(str(tmp_path / "t.db")); db.init_db(conn)
+    assert db.delete_rule_template(conn, 999) is False

@@ -231,3 +231,95 @@ def test_bulk_set_enabled_skips_duplicate_port_clash(client):
                         json={"rule_ids": [kept_on, clashing], "enabled": True})
     assert resp.status_code == 200
     assert resp.json() == {"updated": 1, "skipped": [clashing]}
+
+
+def _template_items_body(n=3):
+    return [
+        {"listen_port": 8000 + i, "target_host": "up.example.com", "target_port": 10000 + i,
+         "username_template": "u", "password_template": "p"}
+        for i in range(n)
+    ]
+
+
+def test_create_rule_template_requires_3_to_10_items(client):
+    cookies = admin_cookie(client)
+    too_few = client.post("/admin/api/rule-templates", cookies=cookies,
+                          json={"name": "t1", "items": _template_items_body(2)})
+    assert too_few.status_code == 422
+    too_many = client.post("/admin/api/rule-templates", cookies=cookies,
+                           json={"name": "t1", "items": _template_items_body(11)})
+    assert too_many.status_code == 422
+    ok = client.post("/admin/api/rule-templates", cookies=cookies,
+                     json={"name": "t1", "items": _template_items_body(3)})
+    assert ok.status_code == 201
+    assert len(ok.json()["items"]) == 3
+
+
+def test_create_rule_template_validates_each_item(client):
+    cookies = admin_cookie(client)
+    items = _template_items_body(3)
+    items[1]["listen_port"] = 70000  # out of range
+    resp = client.post("/admin/api/rule-templates", cookies=cookies,
+                       json={"name": "t1", "items": items})
+    assert resp.status_code == 422
+
+
+def test_list_and_delete_rule_template(client):
+    cookies = admin_cookie(client)
+    created = client.post("/admin/api/rule-templates", cookies=cookies,
+                          json={"name": "t1", "items": _template_items_body(3)}).json()
+    listed = client.get("/admin/api/rule-templates", cookies=cookies).json()
+    assert [t["id"] for t in listed] == [created["id"]]
+
+    resp = client.delete(f"/admin/api/rule-templates/{created['id']}", cookies=cookies)
+    assert resp.status_code == 204
+    assert client.get("/admin/api/rule-templates", cookies=cookies).json() == []
+
+
+def test_delete_unknown_rule_template_404(client):
+    resp = client.delete("/admin/api/rule-templates/999", cookies=admin_cookie(client))
+    assert resp.status_code == 404
+
+
+def test_apply_rule_template_creates_rules_on_each_node(client):
+    cookies = admin_cookie(client)
+    node_a = register_node(client, "a")[0]
+    node_b = register_node(client, "b")[0]
+    template = client.post("/admin/api/rule-templates", cookies=cookies,
+                           json={"name": "t1", "items": _template_items_body(3)}).json()
+
+    resp = client.post(f"/admin/api/rule-templates/{template['id']}/apply", cookies=cookies,
+                       json={"node_ids": [node_a, node_b]})
+    assert resp.status_code == 200
+    assert resp.json() == {"created": 6, "skipped": []}
+    assert len(client.get(f"/admin/api/nodes/{node_a}/rules", cookies=cookies).json()) == 3
+    assert len(client.get(f"/admin/api/nodes/{node_b}/rules", cookies=cookies).json()) == 3
+
+
+def test_apply_rule_template_skips_unknown_node_and_port_clash(client):
+    cookies = admin_cookie(client)
+    node_id = register_node(client, "a")[0]
+    # Pre-existing rule clashes with the template's first item's port.
+    create_rule_direct(client.app, node_id, 8000, "already.example.com", 1, enabled=1)
+    template = client.post("/admin/api/rule-templates", cookies=cookies,
+                           json={"name": "t1", "items": _template_items_body(3)}).json()
+
+    resp = client.post(f"/admin/api/rule-templates/{template['id']}/apply", cookies=cookies,
+                       json={"node_ids": [node_id, 999999]})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["created"] == 2  # ports 8001, 8002 on node_id; port 8000 clashed
+    assert {"node_id": 999999, "reason": "node not found"} in body["skipped"]
+    assert any(s.get("listen_port") == 8000 for s in body["skipped"])
+
+
+def test_apply_unknown_rule_template_404(client):
+    node_id = register_node(client, "a")[0]
+    resp = client.post("/admin/api/rule-templates/999/apply", cookies=admin_cookie(client),
+                       json={"node_ids": [node_id]})
+    assert resp.status_code == 404
+
+
+def test_rule_templates_require_admin(client):
+    assert client.get("/admin/api/rule-templates").status_code == 401
+    assert client.post("/admin/api/rule-templates", json={"name": "t", "items": []}).status_code == 401

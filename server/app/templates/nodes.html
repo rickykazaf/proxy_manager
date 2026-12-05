@@ -8,25 +8,6 @@
   </form>
 </div>
 
-<div class="card" style="display: flex; gap: 2.5rem; margin-top: 1.25rem;">
-  <div>
-    <h2>全部流量</h2>
-    <p style="margin: 0;">
-      <strong style="font-size: 1.3rem;">{{ summary.lifetime.total | human_bytes }}</strong>
-      <span class="muted">出 {{ summary.lifetime.bytes_out | human_bytes }}
-        &middot; 入 {{ summary.lifetime.bytes_in | human_bytes }}</span>
-    </p>
-  </div>
-  <div>
-    <h2>今日流量</h2>
-    <p style="margin: 0;">
-      <strong style="font-size: 1.3rem;">{{ summary.today.total | human_bytes }}</strong>
-      <span class="muted">出 {{ summary.today.bytes_out | human_bytes }}
-        &middot; 入 {{ summary.today.bytes_in | human_bytes }}</span>
-    </p>
-  </div>
-</div>
-
 <div hx-get="/admin/nodes/traffic-chart" hx-trigger="load" hx-swap="outerHTML"></div>
 
 {% if new_token %}
@@ -37,15 +18,56 @@
 </div>
 {% endif %}
 
-<div id="nodes-wrap" hx-get="/admin/nodes" hx-trigger="every 3s" hx-select="#nodes-wrap" hx-target="#nodes-wrap" hx-swap="outerHTML">
+<!-- Summary cards live inside #nodes-wrap so the same 3s poll that
+     refreshes the node table also refreshes these totals -- they were
+     previously outside this div and so never updated on their own. The
+     poll pauses while any node checkbox is selected (see
+     shouldPollNodes()), same reasoning as node_detail.html's rule table. -->
+<div id="nodes-wrap" hx-get="/admin/nodes" hx-trigger="every 3s [shouldPollNodes()]" hx-select="#nodes-wrap" hx-target="#nodes-wrap" hx-swap="outerHTML">
+  <div class="card" style="display: flex; gap: 2.5rem;">
+    <div>
+      <h2>全部流量</h2>
+      <p style="margin: 0;">
+        <strong style="font-size: 1.3rem;">{{ summary.lifetime.total | human_bytes }}</strong>
+        <span class="muted">出 {{ summary.lifetime.bytes_out | human_bytes }}
+          &middot; 入 {{ summary.lifetime.bytes_in | human_bytes }}</span>
+      </p>
+    </div>
+    <div>
+      <h2>今日流量</h2>
+      <p style="margin: 0;">
+        <strong style="font-size: 1.3rem;">{{ summary.today.total | human_bytes }}</strong>
+        <span class="muted">出 {{ summary.today.bytes_out | human_bytes }}
+          &middot; 入 {{ summary.today.bytes_in | human_bytes }}</span>
+      </p>
+    </div>
+  </div>
+
+  {% if rule_templates %}
+  <div class="card actions">
+    <label style="margin-bottom:0;"><span>批量应用规则模板到选中节点</span>
+      <select id="apply-template-select" style="width:auto;">
+        {% for t in rule_templates %}
+        <option value="{{ t.id }}">{{ t.name }}({{ t['items'] | length }} 条)</option>
+        {% endfor %}
+      </select>
+    </label>
+    <button class="btn-secondary" onclick="applyTemplateToSelectedNodes()">应用到选中节点</button>
+  </div>
+  {% endif %}
+
   <div class="table-scroll">
   <table>
     <thead>
-      <tr><th>名称</th><th>IP 地址</th><th>状态</th><th>速率</th><th>流量(入/出)</th><th>最后上线时间</th><th></th></tr>
+      <tr>
+        <th><input type="checkbox" onchange="toggleAllNodes(this)" aria-label="全选"></th>
+        <th>名称</th><th>IP 地址</th><th>状态</th><th>速率</th><th>流量(入/出)</th><th>最后上线时间</th><th></th>
+      </tr>
     </thead>
     <tbody>
       {% for node in nodes %}
       <tr>
+        <td><input type="checkbox" class="node-check" value="{{ node.id }}"></td>
         <td>{{ node.name }} <span class="muted">#{{ node.id }}</span></td>
         <td>{{ node.ip_address }}</td>
         <td>
@@ -73,10 +95,47 @@
         </td>
       </tr>
       {% else %}
-      <tr><td colspan="7" class="muted">暂无已注册的节点。</td></tr>
+      <tr><td colspan="8" class="muted">暂无已注册的节点。</td></tr>
       {% endfor %}
     </tbody>
   </table>
   </div>
 </div>
+
+<script>
+  function selectedNodeIds() {
+    return Array.from(document.querySelectorAll(".node-check:checked")).map((cb) => parseInt(cb.value, 10));
+  }
+
+  function shouldPollNodes() {
+    return selectedNodeIds().length === 0;
+  }
+
+  function toggleAllNodes(master) {
+    document.querySelectorAll(".node-check").forEach((cb) => { cb.checked = master.checked; });
+  }
+
+  async function applyTemplateToSelectedNodes() {
+    const nodeIds = selectedNodeIds();
+    if (nodeIds.length === 0) {
+      alert("先勾选至少一台节点");
+      return;
+    }
+    const templateId = document.getElementById("apply-template-select").value;
+    const resp = await fetch(`/admin/api/rule-templates/${templateId}/apply`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ node_ids: nodeIds }),
+    });
+    const body = await resp.json();
+    if (resp.ok) {
+      let msg = `成功创建 ${body.created} 条规则。`;
+      if (body.skipped.length) msg += `跳过 ${body.skipped.length} 条(端口冲突或节点不存在)。`;
+      alert(msg);
+      window.location.reload();
+    } else {
+      alert("应用失败: " + JSON.stringify(body.detail || resp.statusText));
+    }
+  }
+</script>
 {% endblock %}

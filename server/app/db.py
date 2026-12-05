@@ -109,6 +109,30 @@ def init_db(conn: sqlite3.Connection) -> None:
         )
     """)
 
+    # A named, reusable bundle of 3-10 rule specs. Applying a template to a
+    # node creates one rule per item on that node (see `apply_rule_template`
+    # usage in admin_api.py) -- the point is setting up several rules on
+    # many nodes at once instead of repeating the same "Add rule" form
+    # per-node, per-rule.
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS rule_templates (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            created_at TEXT
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS rule_template_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            template_id INTEGER NOT NULL,
+            listen_port INTEGER NOT NULL,
+            target_host TEXT NOT NULL,
+            target_port INTEGER NOT NULL,
+            username_template TEXT NOT NULL,
+            password_template TEXT NOT NULL
+        )
+    """)
+
     conn.commit()
 
 
@@ -182,6 +206,66 @@ def enabled_rule_with_port(
     )
     row = cursor.fetchone()
     return dict(row) if row else None
+
+
+def create_rule_template(conn: sqlite3.Connection, name: str, items: list[dict]) -> int:
+    """Create a rule template with its items in one transaction. Returns the template id."""
+    now = datetime.utcnow().isoformat()
+    with conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT INTO rule_templates (name, created_at) VALUES (?, ?)", (name, now)
+        )
+        template_id = cursor.lastrowid
+        cursor.executemany(
+            """INSERT INTO rule_template_items
+               (template_id, listen_port, target_host, target_port, username_template, password_template)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            [
+                (template_id, item["listen_port"], item["target_host"], item["target_port"],
+                 item["username_template"], item["password_template"])
+                for item in items
+            ],
+        )
+    return template_id
+
+
+def list_rule_templates(conn: sqlite3.Connection) -> list[dict]:
+    """List all rule templates, each with its `items` list."""
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM rule_templates ORDER BY id")
+    templates = [dict(row) for row in cursor.fetchall()]
+    for template in templates:
+        cursor.execute(
+            "SELECT * FROM rule_template_items WHERE template_id = ? ORDER BY id",
+            (template["id"],),
+        )
+        template["items"] = [dict(row) for row in cursor.fetchall()]
+    return templates
+
+
+def get_rule_template(conn: sqlite3.Connection, template_id: int) -> dict | None:
+    """Get one rule template with its `items` list, or None if not found."""
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM rule_templates WHERE id = ?", (template_id,))
+    row = cursor.fetchone()
+    if row is None:
+        return None
+    template = dict(row)
+    cursor.execute(
+        "SELECT * FROM rule_template_items WHERE template_id = ? ORDER BY id", (template_id,)
+    )
+    template["items"] = [dict(r) for r in cursor.fetchall()]
+    return template
+
+
+def delete_rule_template(conn: sqlite3.Connection, template_id: int) -> bool:
+    """Delete a rule template and its items. Returns True if it existed."""
+    with conn:
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM rule_template_items WHERE template_id = ?", (template_id,))
+        cursor.execute("DELETE FROM rule_templates WHERE id = ?", (template_id,))
+        return cursor.rowcount == 1
 
 
 def touch_node_last_seen(conn: sqlite3.Connection, node_id: int, ts: str) -> None:

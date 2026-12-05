@@ -226,6 +226,102 @@ def bulk_set_rules_enabled(
     return {"updated": updated, "skipped": skipped}
 
 
+class CreateRuleTemplateRequest(BaseModel):
+    name: str = Field(min_length=1)
+    # Reuses CreateRuleRequest's own per-item validation (port ranges,
+    # non-empty target_host, placeholder-template checks) so a template
+    # item can't carry a rule config the single-rule create route would
+    # itself reject.
+    items: list[CreateRuleRequest] = Field(min_length=3, max_length=10)
+
+
+class ApplyRuleTemplateRequest(BaseModel):
+    node_ids: list[int] = Field(min_length=1)
+
+
+def _template_dict(template: dict) -> dict:
+    """Shape a `db.get_rule_template`/`list_rule_templates` row for the API response."""
+    return {
+        "id": template["id"],
+        "name": template["name"],
+        "created_at": template["created_at"],
+        "items": [
+            {k: item[k] for k in
+             ("listen_port", "target_host", "target_port", "username_template", "password_template")}
+            for item in template["items"]
+        ],
+    }
+
+
+@router.post("/api/rule-templates", status_code=201)
+def create_rule_template(
+    body: CreateRuleTemplateRequest,
+    request: Request,
+    _admin: str = Depends(require_admin_session),
+) -> dict:
+    conn = request.app.state.db_conn
+    template_id = db.create_rule_template(conn, body.name, [item.model_dump() for item in body.items])
+    return _template_dict(db.get_rule_template(conn, template_id))
+
+
+@router.get("/api/rule-templates")
+def list_rule_templates(request: Request, _admin: str = Depends(require_admin_session)) -> list[dict]:
+    conn = request.app.state.db_conn
+    return [_template_dict(t) for t in db.list_rule_templates(conn)]
+
+
+@router.delete("/api/rule-templates/{template_id}", status_code=204)
+def delete_rule_template(
+    template_id: int,
+    request: Request,
+    _admin: str = Depends(require_admin_session),
+) -> None:
+    conn = request.app.state.db_conn
+    if not db.delete_rule_template(conn, template_id):
+        raise HTTPException(status_code=404, detail="rule template not found")
+
+
+@router.post("/api/rule-templates/{template_id}/apply")
+def apply_rule_template(
+    template_id: int,
+    body: ApplyRuleTemplateRequest,
+    request: Request,
+    _admin: str = Depends(require_admin_session),
+) -> dict:
+    """Create one rule per template item on every node_id given.
+
+    A (node, item) pair is skipped -- not a batch-wide failure -- when the
+    node doesn't exist, or when the item's listen_port already clashes
+    with an existing enabled rule on that node (e.g. re-applying the same
+    template to a node it was already applied to).
+    """
+    conn = request.app.state.db_conn
+    template = db.get_rule_template(conn, template_id)
+    if template is None:
+        raise HTTPException(status_code=404, detail="rule template not found")
+
+    created = 0
+    skipped: list[dict] = []
+    for node_id in body.node_ids:
+        if db.get_node(conn, node_id) is None:
+            skipped.append({"node_id": node_id, "reason": "node not found"})
+            continue
+        for item in template["items"]:
+            if db.enabled_rule_with_port(conn, node_id, item["listen_port"]) is not None:
+                skipped.append({
+                    "node_id": node_id, "listen_port": item["listen_port"],
+                    "reason": "port already in use on this node",
+                })
+                continue
+            db.create_rule(
+                conn, node_id, item["listen_port"], item["target_host"], item["target_port"],
+                item["username_template"], item["password_template"],
+            )
+            created += 1
+    request.app.state.cache.refresh()
+    return {"created": created, "skipped": skipped}
+
+
 class CreateApiKeyRequest(BaseModel):
     name: str = Field(min_length=1)
 

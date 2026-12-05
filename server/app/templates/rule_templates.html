@@ -1,0 +1,112 @@
+{% extends "base.html" %}
+{% block title %}规则模板 - GPM{% endblock %}
+{% block content %}
+<h1>规则模板</h1>
+<p class="muted">一个模板可以打包 3-10 条转发规则,去节点页面选中多台节点后一次性批量应用,不用每台机器单独加规则。</p>
+
+<!-- See node_detail.html for why this hidden refresh trigger exists. -->
+<button id="templates-refresh" style="display:none" aria-hidden="true"
+        hx-get="/admin/rule-templates"
+        hx-select="#templates-wrap"
+        hx-target="#templates-wrap"
+        hx-swap="outerHTML"></button>
+
+<div id="templates-wrap">
+  <div class="card">
+    <h2>创建模板</h2>
+    <form id="create-template-form" onsubmit="return submitTemplate(event)">
+      <label><span>模板名称</span><input type="text" id="template-name" required></label>
+      <div id="template-items"></div>
+      <div class="actions" style="margin: 0.75rem 0;">
+        <button type="button" class="btn-secondary" onclick="addTemplateItemRow()">+ 添加一条规则</button>
+      </div>
+      <button type="submit">创建模板</button>
+    </form>
+  </div>
+
+  <div class="table-scroll">
+  <table>
+    <thead><tr><th>名称</th><th>规则数</th><th>创建时间</th><th>规则概览</th><th></th></tr></thead>
+    <tbody>
+      {% for t in rule_templates %}
+      <tr>
+        <td>{{ t.name }}</td>
+        <td>{{ t['items'] | length }}</td>
+        <td class="muted">{{ t.created_at | human_datetime }}</td>
+        <td class="muted">
+          {% for item in t['items'] %}{{ item.listen_port }}&rarr;{{ item.target_host }}:{{ item.target_port }}{{ ", " if not loop.last }}{% endfor %}
+        </td>
+        <td>
+          <button class="btn-danger-quiet"
+                  hx-delete="/admin/api/rule-templates/{{ t.id }}"
+                  hx-confirm="删除模板 {{ t.name }}?(已经应用出去的规则不受影响)"
+                  hx-swap="none"
+                  hx-on::after-request="if(event.detail.successful) document.getElementById('templates-refresh').click()">删除</button>
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="5" class="muted">暂无规则模板。</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</div>
+
+<script>
+  let templateItemCount = 0;
+
+  function addTemplateItemRow() {
+    const container = document.getElementById("template-items");
+    if (container.children.length >= 10) {
+      alert("一个模板最多 10 条规则");
+      return;
+    }
+    const row = document.createElement("div");
+    row.className = "card";
+    row.style.marginBottom = "0.6rem";
+    row.innerHTML = `
+      <div style="display:flex; gap:0.75rem; flex-wrap:wrap; align-items:flex-end;">
+        <label style="margin-bottom:0;"><span>监听端口</span><input type="number" class="t-listen-port" required min="1" max="65535" style="width:7em;"></label>
+        <label style="margin-bottom:0;"><span>目标地址</span><input type="text" class="t-target-host" required></label>
+        <label style="margin-bottom:0;"><span>目标端口</span><input type="number" class="t-target-port" required min="1" max="65535" style="width:7em;"></label>
+        <label style="margin-bottom:0;"><span>用户名模板</span><input type="text" class="t-username" value="user" required></label>
+        <label style="margin-bottom:0;"><span>密码模板</span><input type="text" class="t-password" value="pass" required></label>
+        <button type="button" class="btn-danger-quiet" onclick="this.closest('.card').remove()">移除</button>
+      </div>`;
+    container.appendChild(row);
+    templateItemCount++;
+  }
+
+  async function submitTemplate(event) {
+    event.preventDefault();
+    const name = document.getElementById("template-name").value;
+    const rows = document.querySelectorAll("#template-items > .card");
+    if (rows.length < 3) {
+      alert("一个模板至少需要 3 条规则,点「添加一条规则」补够再提交");
+      return false;
+    }
+    const items = Array.from(rows).map((row) => ({
+      listen_port: parseInt(row.querySelector(".t-listen-port").value, 10),
+      target_host: row.querySelector(".t-target-host").value,
+      target_port: parseInt(row.querySelector(".t-target-port").value, 10),
+      username_template: row.querySelector(".t-username").value,
+      password_template: row.querySelector(".t-password").value,
+    }));
+    const resp = await fetch("/admin/api/rule-templates", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: name, items: items }),
+    });
+    if (resp.ok) {
+      window.location.reload();
+    } else {
+      const body = await resp.json().catch(() => ({}));
+      alert("创建失败: " + JSON.stringify(body.detail || resp.statusText));
+    }
+    return false;
+  }
+
+  // Start with 3 empty rows -- the minimum a template needs.
+  for (let i = 0; i < 3; i++) addTemplateItemRow();
+</script>
+{% endblock %}

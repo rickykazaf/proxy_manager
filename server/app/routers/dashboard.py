@@ -196,17 +196,21 @@ def traffic_chart(request: Request, date: str | None = None):
     )
 
 
+def _nodes_page_context(conn) -> dict:
+    return {
+        "nodes": _nodes_with_status(conn),
+        "summary": _traffic_summary(conn),
+        "rule_templates": db.list_rule_templates(conn),
+    }
+
+
 @router.get("/nodes", response_class=HTMLResponse)
 def nodes_page(request: Request):
     redirect = _require_admin_or_redirect(request)
     if redirect is not None:
         return redirect
     conn = request.app.state.db_conn
-    return templates.TemplateResponse(
-        request,
-        "nodes.html",
-        {"nodes": _nodes_with_status(conn), "summary": _traffic_summary(conn)},
-    )
+    return templates.TemplateResponse(request, "nodes.html", _nodes_page_context(conn))
 
 
 @router.post("/nodes/add", response_class=HTMLResponse)
@@ -225,8 +229,7 @@ def add_node(request: Request):
         request,
         "nodes.html",
         {
-            "nodes": _nodes_with_status(conn),
-            "summary": _traffic_summary(conn),
+            **_nodes_page_context(conn),
             "new_token": token_data["token"],
             "new_token_expires": token_data["expires_at"],
             "install_command": token_data["install_command"],
@@ -262,6 +265,17 @@ def node_detail_page(request: Request, node_id: int):
     )
 
 
+@router.get("/rule-templates", response_class=HTMLResponse)
+def rule_templates_page(request: Request):
+    redirect = _require_admin_or_redirect(request)
+    if redirect is not None:
+        return redirect
+    conn = request.app.state.db_conn
+    return templates.TemplateResponse(
+        request, "rule_templates.html", {"rule_templates": db.list_rule_templates(conn)}
+    )
+
+
 @router.get("/apikeys", response_class=HTMLResponse)
 def apikeys_page(request: Request):
     redirect = _require_admin_or_redirect(request)
@@ -269,4 +283,6 @@ def apikeys_page(request: Request):
         return redirect
     conn = request.app.state.db_conn
     apikeys = db.list_apikeys(conn)
-    return templates.TemplateResponse(request, "apikeys.html", {"apikeys": apikeys})
+    return templates.TemplateResponse(
+        request, "apikeys.html", {"apikeys": apikeys, "central_url": config.CENTRAL_URL}
+    )
