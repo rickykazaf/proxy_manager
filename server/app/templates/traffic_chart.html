@@ -1,9 +1,14 @@
 <div id="traffic-chart" class="card">
   <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
     <h2 style="margin: 0;">每小时流量</h2>
+    <!-- "every 3s" keeps re-fetching with the currently selected date
+         (hx-include="this" re-sends this same input's value every time,
+         including on the periodic tick, not just on `change`) so the
+         chart keeps up with new traffic instead of freezing at whatever
+         was on screen on page load. -->
     <input type="date" value="{{ day }}"
            hx-get="/admin/nodes/traffic-chart"
-           hx-trigger="change"
+           hx-trigger="change, every 3s"
            hx-target="#traffic-chart"
            hx-swap="outerHTML"
            hx-include="this"
