@@ -2,7 +2,7 @@
 {% block title %}规则模板 - GPM{% endblock %}
 {% block content %}
 <h1>规则模板</h1>
-<p class="muted">一个模板可以打包 3-10 条转发规则,去节点页面选中多台节点后一次性批量应用,不用每台机器单独加规则。</p>
+<p class="muted">一个模板可以打包 1-10 条转发规则,去节点页面选中多台节点后一次性批量应用,不用每台机器单独加规则。</p>
 
 <!-- See node_detail.html for why this hidden refresh trigger exists. -->
 <button id="templates-refresh" style="display:none" aria-hidden="true"
@@ -81,8 +81,8 @@
     event.preventDefault();
     const name = document.getElementById("template-name").value;
     const rows = document.querySelectorAll("#template-items > .card");
-    if (rows.length < 3) {
-      alert("一个模板至少需要 3 条规则,点「添加一条规则」补够再提交");
+    if (rows.length < 1) {
+      alert("至少需要 1 条规则,点「添加一条规则」再提交");
       return false;
     }
     const items = Array.from(rows).map((row) => ({
@@ -106,7 +106,7 @@
     return false;
   }
 
-  // Start with 3 empty rows -- the minimum a template needs.
-  for (let i = 0; i < 3; i++) addTemplateItemRow();
+  // Start with 1 empty row -- the minimum a template needs.
+  addTemplateItemRow();
 </script>
 {% endblock %}

@@ -241,18 +241,18 @@ def _template_items_body(n=3):
     ]
 
 
-def test_create_rule_template_requires_3_to_10_items(client):
+def test_create_rule_template_requires_1_to_10_items(client):
     cookies = admin_cookie(client)
     too_few = client.post("/admin/api/rule-templates", cookies=cookies,
-                          json={"name": "t1", "items": _template_items_body(2)})
+                          json={"name": "t1", "items": _template_items_body(0)})
     assert too_few.status_code == 422
     too_many = client.post("/admin/api/rule-templates", cookies=cookies,
                            json={"name": "t1", "items": _template_items_body(11)})
     assert too_many.status_code == 422
     ok = client.post("/admin/api/rule-templates", cookies=cookies,
-                     json={"name": "t1", "items": _template_items_body(3)})
+                     json={"name": "t1", "items": _template_items_body(1)})
     assert ok.status_code == 201
-    assert len(ok.json()["items"]) == 3
+    assert len(ok.json()["items"]) == 1
 
 
 def test_create_rule_template_validates_each_item(client):

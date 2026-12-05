@@ -125,7 +125,6 @@
     label > span, label > strong { display: block; margin-bottom: 0.3rem; color: var(--text); font-weight: 500; }
 
     input[type="text"], input[type="password"], input[type="number"], input[type="date"], select {
-      width: 100%;
       font-size: 0.95rem;
       padding: 0.5rem 0.65rem;
       border: 1px solid var(--border);
@@ -133,6 +132,12 @@
       background: var(--surface);
       color: var(--text);
       font-family: inherit;
+    }
+    /* Only text/password/number/select fill their container by default --
+       date inputs size to their own content (see traffic_chart.html, whose
+       flex row would otherwise stretch it to fill all remaining space). */
+    input[type="text"], input[type="password"], input[type="number"], select {
+      width: 100%;
     }
     input:focus, select:focus {
       outline: none;

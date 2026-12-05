@@ -232,7 +232,7 @@ class CreateRuleTemplateRequest(BaseModel):
     # non-empty target_host, placeholder-template checks) so a template
     # item can't carry a rule config the single-rule create route would
     # itself reject.
-    items: list[CreateRuleRequest] = Field(min_length=3, max_length=10)
+    items: list[CreateRuleRequest] = Field(min_length=1, max_length=10)
 
 
 class ApplyRuleTemplateRequest(BaseModel):
