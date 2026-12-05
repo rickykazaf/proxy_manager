@@ -43,25 +43,17 @@
     </div>
   </div>
 
-  {% if rule_templates %}
-  <div class="card actions">
-    <label style="margin-bottom:0;"><span>批量应用规则模板到选中节点</span>
-      <select id="apply-template-select" style="width:auto;">
-        {% for t in rule_templates %}
-        <option value="{{ t.id }}">{{ t.name }}({{ t['items'] | length }} 条)</option>
-        {% endfor %}
-      </select>
-    </label>
-    <button class="btn-secondary" onclick="applyTemplateToSelectedNodes()">应用到选中节点</button>
-  </div>
-  {% endif %}
-
   <div class="table-scroll">
   <table>
     <thead>
       <tr>
         <th><input type="checkbox" onchange="toggleAllNodes(this)" aria-label="全选"></th>
-        <th>名称</th><th>IP 地址</th><th>状态</th><th>速率</th><th>流量(入/出)</th><th>最后上线时间</th><th></th>
+        <th>名称</th><th>IP 地址</th><th>状态</th><th>速率</th><th>流量(入/出)</th><th>最后上线时间</th>
+        <th style="text-align:right;">
+          {% if rule_templates %}
+          <button class="btn-secondary" onclick="openTemplateModal(selectedNodeIds())">更换模板</button>
+          {% endif %}
+        </th>
       </tr>
     </thead>
     <tbody>
@@ -86,6 +78,9 @@
         <td>
           <div class="actions">
             <a href="/admin/nodes/{{ node.id }}" class="btn btn-secondary">查看规则</a>
+            {% if rule_templates %}
+            <button class="btn-secondary" onclick="openTemplateModal([{{ node.id }}])">更换模板</button>
+            {% endif %}
             <button class="btn-danger-quiet"
                     hx-delete="/admin/api/nodes/{{ node.id }}"
                     hx-confirm="删除节点 {{ node.name }} 及其所有规则?该节点的 agent 将被锁定(密钥会被吊销)。"
@@ -102,32 +97,65 @@
   </div>
 </div>
 
+<!-- Shared modal for picking a template to apply -- opened either from
+     the table header's bulk button (target = whatever's checked) or a
+     single row's own button (target = just that one node). Both paths
+     call the same apply endpoint; the only difference is node_ids. -->
+<div id="template-modal-overlay"
+     style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.4); align-items:center; justify-content:center; z-index:1000;">
+  <div class="card" style="width: 360px;">
+    <h2>选择要应用的模板</h2>
+    <label><span>模板</span>
+      <select id="template-modal-select">
+        {% for t in rule_templates %}
+        <option value="{{ t.id }}">{{ t.name }}({{ t['items'] | length }} 条)</option>
+        {% endfor %}
+      </select>
+    </label>
+    <div class="actions" style="justify-content: flex-end;">
+      <button class="btn-secondary" onclick="closeTemplateModal()">取消</button>
+      <button onclick="confirmTemplateModal()">应用</button>
+    </div>
+  </div>
+</div>
+
 <script>
   function selectedNodeIds() {
     return Array.from(document.querySelectorAll(".node-check:checked")).map((cb) => parseInt(cb.value, 10));
   }
 
   function shouldPollNodes() {
-    return selectedNodeIds().length === 0;
+    return selectedNodeIds().length === 0 && document.getElementById("template-modal-overlay").style.display !== "flex";
   }
 
   function toggleAllNodes(master) {
     document.querySelectorAll(".node-check").forEach((cb) => { cb.checked = master.checked; });
   }
 
-  async function applyTemplateToSelectedNodes() {
-    const nodeIds = selectedNodeIds();
+  let templateModalNodeIds = [];
+
+  function openTemplateModal(nodeIds) {
     if (nodeIds.length === 0) {
-      alert("先勾选至少一台节点");
+      alert("先勾选至少一台节点,或者点某一行的「更换模板」按钮");
       return;
     }
-    const templateId = document.getElementById("apply-template-select").value;
+    templateModalNodeIds = nodeIds;
+    document.getElementById("template-modal-overlay").style.display = "flex";
+  }
+
+  function closeTemplateModal() {
+    document.getElementById("template-modal-overlay").style.display = "none";
+  }
+
+  async function confirmTemplateModal() {
+    const templateId = document.getElementById("template-modal-select").value;
     const resp = await fetch(`/admin/api/rule-templates/${templateId}/apply`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ node_ids: nodeIds }),
+      body: JSON.stringify({ node_ids: templateModalNodeIds }),
     });
     const body = await resp.json();
+    closeTemplateModal();
     if (resp.ok) {
       let msg = `成功创建 ${body.created} 条规则。`;
       if (body.skipped.length) msg += `跳过 ${body.skipped.length} 条(端口冲突或节点不存在)。`;

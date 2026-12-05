@@ -197,7 +197,8 @@ def test_rule_templates_page_lists_created_template(client):
 def test_nodes_page_shows_apply_template_control_only_when_templates_exist(client):
     client.post("/admin/login", data={"username": ADMIN_USERNAME, "password": ADMIN_PASSWORD})
     resp_without = client.get("/admin/nodes")
-    assert 'id="apply-template-select"' not in resp_without.text
+    assert 'onclick="openTemplateModal(' not in resp_without.text  # no 更换模板 buttons rendered
+    assert 'id="template-modal-select"' in resp_without.text  # modal shell itself is always present
 
     items = [
         {"listen_port": 8000 + i, "target_host": "up.example.com", "target_port": 10000 + i,
@@ -207,5 +208,5 @@ def test_nodes_page_shows_apply_template_control_only_when_templates_exist(clien
     client.post("/admin/api/rule-templates", cookies=admin_cookie(client),
                json={"name": "preset-a", "items": items})
     resp_with = client.get("/admin/nodes")
-    assert "apply-template-select" in resp_with.text
+    assert 'onclick="openTemplateModal(' in resp_with.text
     assert "preset-a" in resp_with.text
