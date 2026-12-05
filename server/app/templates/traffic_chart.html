@@ -1,5 +1,4 @@
-<div id="traffic-chart" style="width: 100vw; position: relative; left: 50%; transform: translateX(-50%); padding: 0 1.5rem; box-sizing: border-box;">
-<div class="card" style="max-width: 1700px; margin: 0 auto;">
+<div id="traffic-chart" class="card">
   <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
     <h2 style="margin: 0;">每小时流量</h2>
     <input type="date" value="{{ day }}"
@@ -24,29 +23,28 @@
        (not flex:1) so a 4-digit byte label like "14.0 KB" always has
        room, regardless of viewport width. -->
   <div class="table-scroll" style="border: none;">
-    <div style="display: flex; align-items: flex-end; gap: 2px; min-width: {{ bars | length * 68 }}px;">
+    <div style="display: flex; align-items: flex-end; gap: 2px; min-width: {{ bars | length * 64 }}px;">
       {% for bar in bars %}
-      <div style="flex: 0 0 66px; display: flex; align-items: flex-end; justify-content: center; gap: 2px; height: {{ chart_height + 28 }}px;"
+      <div style="flex: 0 0 63px; display: flex; align-items: flex-end; justify-content: center; gap: 2px; height: {{ chart_height + 28 }}px;"
            title="{{ '%02d'|format(bar.hour) }}:00 &middot; 出 {{ bar.bytes_out | human_bytes }} &middot; 入 {{ bar.bytes_in | human_bytes }}">
         <!-- Each bar gets its own label directly above itself, not a shared
              label above the pair -- out and in are two separate bars and
              should read as two separate numbers. -->
-        <div style="width: 32px; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%;">
+        <div style="width: 31px; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%;">
           <div style="font-size: 0.56rem; line-height: 1.2; color: #ff3b30; min-height: 14px; white-space: nowrap; display: flex; align-items: flex-end;">{{ bar.bytes_out | human_bytes if bar.bytes_out else "" }}</div>
           <div style="width: 100%; height: {{ bar.out_px }}px; background: #ff3b30; border-radius: 1px 1px 0 0; min-height: 1px; border-bottom: 1px solid var(--border);"></div>
         </div>
-        <div style="width: 32px; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%;">
+        <div style="width: 31px; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%;">
           <div style="font-size: 0.56rem; line-height: 1.2; color: #0071e3; min-height: 14px; white-space: nowrap; display: flex; align-items: flex-end;">{{ bar.bytes_in | human_bytes if bar.bytes_in else "" }}</div>
           <div style="width: 100%; height: {{ bar.in_px }}px; background: #0071e3; border-radius: 1px 1px 0 0; min-height: 1px; border-bottom: 1px solid var(--border);"></div>
         </div>
       </div>
       {% endfor %}
     </div>
-    <div style="display: flex; gap: 2px; min-width: {{ bars | length * 68 }}px;">
+    <div style="display: flex; gap: 2px; min-width: {{ bars | length * 64 }}px;">
       {% for bar in bars %}
-      <div class="muted" style="flex: 0 0 66px; text-align: center; font-size: 0.68rem;">{{ bar.hour }}</div>
+      <div class="muted" style="flex: 0 0 63px; text-align: center; font-size: 0.68rem;">{{ bar.hour }}</div>
       {% endfor %}
     </div>
   </div>
-</div>
 </div>

@@ -141,7 +141,7 @@ def test_traffic_chart_renders_24_zero_filled_bars_by_default(client):
     client.post("/admin/login", data={"username": ADMIN_USERNAME, "password": ADMIN_PASSWORD})
     resp = client.get("/admin/nodes/traffic-chart")
     assert resp.status_code == 200
-    assert resp.text.count('style="width: 32px;') == 48  # 2 bars (in+out) x 24 hours
+    assert resp.text.count('style="width: 31px;') == 48  # 2 bars (in+out) x 24 hours
 
 
 def test_traffic_chart_requires_admin(client):
