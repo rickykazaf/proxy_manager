@@ -132,16 +132,21 @@ def report_node_stats(
         if None not in (entry.bytes_in, entry.bytes_out, entry.conn_count, entry.rate_bps):
             # Accumulate this hour's delta BEFORE overwriting the lifetime
             # cumulative counters below, using the previous report's
-            # totals as the baseline. A negative delta means gost's own
-            # counters reset (e.g. a restart) rather than traffic going
-            # backwards, so it's clamped to 0 instead of corrupting the
-            # hourly total. Bucketed in display-local time (config.
-            # DISPLAY_TZ_OFFSET) so a calendar day picked in the dashboard
-            # lines up with these buckets without a read-time shift.
+            # totals as the baseline. A lower-than-previous reading means
+            # gost's own counter reset (e.g. the service was removed and
+            # re-added for a rule edit/toggle, or the node restarted) --
+            # traffic didn't go backwards, the counter just started over
+            # from 0, so the current reading itself (not a negative diff)
+            # is this interval's delta. Bucketed in display-local time
+            # (config.DISPLAY_TZ_OFFSET) so a calendar day picked in the
+            # dashboard lines up with these buckets without a read-time
+            # shift.
             previous = db.get_rule_stats(conn, entry.rule_id)
             if previous is not None:
-                delta_in = max(0, entry.bytes_in - previous["bytes_in"])
-                delta_out = max(0, entry.bytes_out - previous["bytes_out"])
+                delta_in = (entry.bytes_in - previous["bytes_in"]
+                           if entry.bytes_in >= previous["bytes_in"] else entry.bytes_in)
+                delta_out = (entry.bytes_out - previous["bytes_out"]
+                            if entry.bytes_out >= previous["bytes_out"] else entry.bytes_out)
                 if delta_in or delta_out:
                     local_hour = (datetime.utcnow() + config.DISPLAY_TZ_OFFSET).strftime("%Y-%m-%dT%H")
                     db.accumulate_hourly_traffic(

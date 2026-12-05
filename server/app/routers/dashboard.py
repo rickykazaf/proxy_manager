@@ -79,18 +79,28 @@ def _current_admin(request: Request) -> str | None:
 
 
 def _node_traffic_totals(conn, node_id: int) -> dict | None:
-    """Sum bytes/rate across a node's rules, or `None` if none have stats yet."""
-    totals = {"bytes_in": 0, "bytes_out": 0, "rate_bps": 0.0}
+    """Byte totals + current rate across a node's rules, or `None` if none have stats yet.
+
+    Bytes come from `db.get_lifetime_traffic_totals` (the accumulated
+    hourly-delta table), not by summing `rule_stats` directly -- the
+    latter is just gost's latest raw counter for whichever service
+    instance happens to be running, which resets to 0 on every rule
+    edit/toggle or node restart and would make this number visibly
+    shrink. Rate has no such problem (it's already "right now", not a
+    running total) so it's still summed straight from `rule_stats`.
+    """
+    rate_bps = 0.0
     seen_any = False
     for rule in db.list_rules(conn, node_id=node_id):
         stats = db.get_rule_stats(conn, rule["id"])
         if stats is None:
             continue
         seen_any = True
-        totals["bytes_in"] += stats["bytes_in"]
-        totals["bytes_out"] += stats["bytes_out"]
-        totals["rate_bps"] += stats["rate_bps"]
-    return totals if seen_any else None
+        rate_bps += stats["rate_bps"]
+    if not seen_any:
+        return None
+    lifetime = db.get_lifetime_traffic_totals(conn, node_id=node_id)
+    return {"bytes_in": lifetime["bytes_in"], "bytes_out": lifetime["bytes_out"], "rate_bps": rate_bps}
 
 
 def _nodes_with_status(conn) -> list[dict]:

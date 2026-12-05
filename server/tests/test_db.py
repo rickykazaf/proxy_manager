@@ -90,6 +90,31 @@ def test_get_daily_traffic_totals_can_scope_to_one_node(tmp_path):
     assert db.get_daily_traffic_totals(conn, "2026-01-01") == {"bytes_in": 110, "bytes_out": 220}
 
 
+def test_get_lifetime_traffic_totals_survives_rule_stats_reset(tmp_path):
+    conn = db.get_connection(str(tmp_path / "t.db")); db.init_db(conn)
+    node_id = db.create_node(conn, "n1", "1.2.3.4", "s")
+    rule_id = db.create_rule(conn, node_id, 7878, "up.example.com", 10000, "u", "p")
+    db.accumulate_hourly_traffic(conn, rule_id, "2026-01-01T09", 500, 700)
+    # rule_stats holds gost's raw per-service counter, which resets to 0
+    # whenever the service is removed/re-added (a rule edit, a toggle, or
+    # the node's gost process restarting) -- lifetime totals must be read
+    # from the accumulated hourly table instead, so they don't shrink.
+    db.update_rule_stats(conn, rule_id, 5, 7, 1, 0.0, "2026-01-01T10:00:00")
+    assert db.get_lifetime_traffic_totals(conn) == {"bytes_in": 500, "bytes_out": 700}
+
+
+def test_get_lifetime_traffic_totals_can_scope_to_one_node(tmp_path):
+    conn = db.get_connection(str(tmp_path / "t.db")); db.init_db(conn)
+    node_a = db.create_node(conn, "a", "1.2.3.4", "s1")
+    node_b = db.create_node(conn, "b", "1.2.3.5", "s2")
+    rule_a = db.create_rule(conn, node_a, 7878, "up.example.com", 10000, "u", "p")
+    rule_b = db.create_rule(conn, node_b, 7879, "up.example.com", 10000, "u", "p")
+    db.accumulate_hourly_traffic(conn, rule_a, "2026-01-01T09", 10, 20)
+    db.accumulate_hourly_traffic(conn, rule_b, "2026-01-01T09", 100, 200)
+    assert db.get_lifetime_traffic_totals(conn, node_id=node_a) == {"bytes_in": 10, "bytes_out": 20}
+    assert db.get_lifetime_traffic_totals(conn) == {"bytes_in": 110, "bytes_out": 220}
+
+
 def test_get_hourly_traffic_breakdown_is_zero_filled_for_all_24_hours(tmp_path):
     conn = db.get_connection(str(tmp_path / "t.db")); db.init_db(conn)
     node_id = db.create_node(conn, "n1", "1.2.3.4", "s")

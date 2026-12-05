@@ -123,6 +123,22 @@ def test_nodes_page_shows_online_and_offline(client):
     assert ">离线<" in stale_row
 
 
+def test_nodes_page_traffic_column_survives_rule_stats_reset(client):
+    from server.app import db
+    client.post("/admin/login", data={"username": ADMIN_USERNAME, "password": ADMIN_PASSWORD})
+    node_id = register_node(client, "n1")[0]
+    rule_id = create_rule_direct(client.app, node_id, 7878, "up.example.com", 10000)
+    conn = client.app.state.db_conn
+    db.accumulate_hourly_traffic(conn, rule_id, "2026-01-01T09", 5000, 7000)
+    # Simulate gost's per-service counter resetting (rule edit/toggle, or
+    # a node/gost restart): the raw rule_stats snapshot drops near zero,
+    # but the node row's traffic total must stay at the accumulated value.
+    db.update_rule_stats(conn, rule_id, 5, 7, 0, 0.0, "2026-01-01T10:00:00")
+    resp = client.get("/admin/nodes")
+    assert resp.status_code == 200
+    assert "4.9 KB" in resp.text and "6.8 KB" in resp.text
+
+
 def test_node_detail_shows_rate_and_live_status(client):
     from server.app import db
     from server.tests.helpers import confirm_rule_direct

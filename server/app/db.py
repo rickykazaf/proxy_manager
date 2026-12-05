@@ -509,17 +509,26 @@ def accumulate_hourly_traffic(
 
 
 def get_lifetime_traffic_totals(conn: sqlite3.Connection, node_id: int | None = None) -> dict:
-    """Sum lifetime `bytes_in`/`bytes_out` across rules, optionally scoped to one node."""
+    """Sum lifetime `bytes_in`/`bytes_out` across rules, optionally scoped to one node.
+
+    Reads from `rule_hourly_traffic` (accumulated deltas), NOT `rule_stats`
+    -- `rule_stats` is just gost's latest raw counter snapshot for
+    whatever service instance happens to be running right now, which
+    resets to 0 every time a rule is edited, toggled, or the node's gost
+    process restarts. Summing that directly would make "lifetime" traffic
+    visibly shrink on any of those, same bug `get_daily_traffic_totals`
+    already avoids by reading this same table.
+    """
     cursor = conn.cursor()
     if node_id is None:
         cursor.execute(
             """SELECT COALESCE(SUM(bytes_in), 0), COALESCE(SUM(bytes_out), 0)
-               FROM rule_stats"""
+               FROM rule_hourly_traffic"""
         )
     else:
         cursor.execute(
-            """SELECT COALESCE(SUM(rs.bytes_in), 0), COALESCE(SUM(rs.bytes_out), 0)
-               FROM rule_stats rs JOIN rules r ON r.id = rs.rule_id
+            """SELECT COALESCE(SUM(ht.bytes_in), 0), COALESCE(SUM(ht.bytes_out), 0)
+               FROM rule_hourly_traffic ht JOIN rules r ON r.id = ht.rule_id
                WHERE r.node_id = ?""",
             (node_id,),
         )

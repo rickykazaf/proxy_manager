@@ -199,3 +199,26 @@ def test_report_without_counters_keeps_previous_stats(client):
                                        "target_host": "up.example.com", "target_port": 10000}])
     stats = db.get_rule_stats(client.app.state.db_conn, rule_id)
     assert (stats["bytes_in"], stats["bytes_out"]) == (10, 20)
+
+
+def test_report_counter_reset_uses_current_reading_as_the_delta(client):
+    """A lower counter than last time means gost's own counter reset (the
+    service got removed/re-added, or the node restarted) -- the current
+    reading is this interval's whole delta, not a negative diff clamped
+    to 0 (which would silently drop that interval's real traffic)."""
+    node_id, secret = register_node(client, "n1")
+    rule_id = create_rule_direct(client.app, node_id, 7878, "up.example.com", 10000)
+    # First report ever for this rule has no baseline to diff against, so
+    # nothing is accumulated yet -- same "no previous sample" rule as
+    # RateTracker's first-cycle 0.0. This just establishes the baseline.
+    _report(client, node_id, secret, [{"rule_id": rule_id, "bytes_in": 5000, "bytes_out": 7000,
+                                       "conn_count": 1, "rate_bps": 2.0}])
+    _report(client, node_id, secret, [{"rule_id": rule_id, "bytes_in": 5200, "bytes_out": 7300,
+                                       "conn_count": 1, "rate_bps": 2.0}])
+    # Counter reset: new reading is smaller than the stored previous one.
+    _report(client, node_id, secret, [{"rule_id": rule_id, "bytes_in": 300, "bytes_out": 400,
+                                       "conn_count": 1, "rate_bps": 2.0}])
+    totals = db.get_lifetime_traffic_totals(client.app.state.db_conn)
+    # 200/300 from the real pre-reset delta, plus 300/400 taken whole as
+    # the post-reset delta -- never a negative number silently dropped.
+    assert totals == {"bytes_in": 500, "bytes_out": 700}
