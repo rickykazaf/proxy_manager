@@ -18,7 +18,7 @@ def test_get_proxies_rejects_missing_key(client):
 def test_get_proxies_rejects_revoked_key(client):
     key = create_apikey_direct(client.app, "demo")
     revoke_apikey_direct(client.app, key)
-    resp = client.get("/api/get_proxies", headers={"X-Api-Key": key})
+    resp = client.get("/api/get_proxies", params={"key": key})
     assert resp.status_code == 401
 
 
@@ -31,7 +31,7 @@ def test_get_proxies_excludes_offline_node(client):
     confirm_rule_direct(client.app, rule_id)
     age_node_past_threshold(client.app, node_id)
     client.app.state.cache.refresh()
-    resp = client.get("/api/get_proxies", headers={"X-Api-Key": key})
+    resp = client.get("/api/get_proxies", params={"key": key})
     assert resp.status_code == 503
 
 
@@ -42,7 +42,7 @@ def test_get_proxies_returns_expected_shape(client):
                                  username_template="u", password_template="p", enabled=1)
     confirm_rule_direct(client.app, rule_id)
     client.app.state.cache.refresh()
-    resp = client.get("/api/get_proxies", headers={"X-Api-Key": key})
+    resp = client.get("/api/get_proxies", params={"key": key})
     assert resp.status_code == 200
     assert re.fullmatch(r"u:p@[\d\.]+:7878", resp.json()["proxy"])
 
@@ -54,7 +54,7 @@ def test_get_proxies_type_txt_returns_bare_string(client):
                                  username_template="u", password_template="p", enabled=1)
     confirm_rule_direct(client.app, rule_id)
     client.app.state.cache.refresh()
-    resp = client.get("/api/get_proxies?type=txt", headers={"X-Api-Key": key})
+    resp = client.get("/api/get_proxies", params={"type": "txt", "key": key})
     assert resp.status_code == 200
     assert resp.headers["content-type"].startswith("text/plain")
     assert re.fullmatch(r"u:p@[\d\.]+:7878", resp.text)
@@ -68,6 +68,6 @@ def test_get_proxies_renders_placeholder_fresh_each_call(client):
                                  enabled=1)
     confirm_rule_direct(client.app, rule_id)
     client.app.state.cache.refresh()
-    results = {client.get("/api/get_proxies", headers={"X-Api-Key": key}).json()["proxy"]
+    results = {client.get("/api/get_proxies", params={"key": key}).json()["proxy"]
                for _ in range(10)}
     assert len(results) > 1

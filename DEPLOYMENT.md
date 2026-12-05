@@ -176,7 +176,7 @@ sudo systemctl status gpm-central
 后台 **API Keys** 页面新建一个 key,然后:
 
 ```bash
-curl -H "X-Api-Key: <你的key>" http://<中控IP>:8000/api/get_proxies
+curl "http://<中控IP>:8000/api/get_proxies?key=<你的key>"
 ```
 
 规则是 live 状态的话,应该返回类似:

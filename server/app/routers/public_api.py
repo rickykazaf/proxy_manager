@@ -1,6 +1,6 @@
 import itertools
 
-from fastapi import APIRouter, Header, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import PlainTextResponse
 
 from server.app.credentials import render_template
@@ -16,16 +16,19 @@ _round_robin_counter = itertools.count()
 @router.get("/get_proxies", response_model=None)
 def get_proxies(
     request: Request,
-    x_api_key: str | None = Header(default=None, alias="X-Api-Key"),
+    key: str | None = None,
     type: str | None = None,  # noqa: A002 - "type" is the wire query param name
 ) -> dict | PlainTextResponse:
     cache = request.app.state.cache
 
-    # Always check against the cache's valid-apikey set (refreshed
-    # periodically from the DB), never `db.is_apikey_valid` directly: this
-    # route is the high-QPS path, and hitting sqlite per-request here would
-    # defeat the entire purpose of the cache.
-    if not x_api_key or x_api_key not in cache.get_valid_apikeys():
+    # The api key travels as a plain `?key=` query param -- not a header --
+    # so the whole thing is one copy-pasteable URL, e.g. for tools/scripts
+    # that just want a single string to plug into a proxy config. Always
+    # check against the cache's valid-apikey set (refreshed periodically
+    # from the DB), never `db.is_apikey_valid` directly: this route is the
+    # high-QPS path, and hitting sqlite per-request here would defeat the
+    # entire purpose of the cache.
+    if not key or key not in cache.get_valid_apikeys():
         raise HTTPException(status_code=401, detail="missing or invalid api key")
 
     # Read fresh from the cache on every call -- never memoize/reuse this

@@ -285,7 +285,7 @@ def test_full_lifecycle(live_server, stub_gost):
     # (GPM_CACHE_REFRESH_SECONDS=1 in this fixture) to pick the
     # confirmation up.
     time.sleep(2.0)
-    resp = requests.get(f"{base_url}/api/get_proxies", headers={"X-Api-Key": key})
+    resp = requests.get(f"{base_url}/api/get_proxies", params={"key": key})
     assert resp.status_code == 200
     proxy = resp.json()["proxy"]
     assert re.fullmatch(r"u:p@[\d.]+:7878", proxy), proxy
@@ -300,7 +300,7 @@ def test_full_lifecycle(live_server, stub_gost):
     # the cache by the time `admin.delete_rule()` returns; this sleep is
     # just a defensive margin, not a wait on the background loop.
     time.sleep(2.0)
-    resp2 = requests.get(f"{base_url}/api/get_proxies", headers={"X-Api-Key": key})
+    resp2 = requests.get(f"{base_url}/api/get_proxies", params={"key": key})
     assert resp2.status_code == 503
 
 
@@ -331,7 +331,7 @@ def test_rule_whose_gost_add_fails_is_never_served(live_server, stub_gost):
     time.sleep(2.0)  # let the background cache refresh pick up the reports
 
     proxies = {
-        requests.get(f"{base_url}/api/get_proxies", headers={"X-Api-Key": key}).json()["proxy"]
+        requests.get(f"{base_url}/api/get_proxies", params={"key": key}).json()["proxy"]
         for _ in range(10)
     }
     assert {p.rsplit(":", 1)[1] for p in proxies} == {"7001"}, proxies
@@ -357,12 +357,11 @@ def test_patched_port_reaches_gost_and_get_proxies_follows(live_server, stub_gos
     # Before the agent re-applies: the PATCH cleared the confirmation, so
     # neither the stale port nor the not-yet-live new port is served.
     time.sleep(2.0)
-    assert requests.get(f"{base_url}/api/get_proxies",
-                        headers={"X-Api-Key": key}).status_code == 503
+    assert requests.get(f"{base_url}/api/get_proxies", params={"key": key}).status_code == 503
 
     summary = run_once(central, stub_gost)
     assert summary == {"added": 1, "removed": 1, "failed": 0}
     assert stub_gost.added[-1] == (f"rule-{rule['id']}", 7002, "up.example.com", 10000)
     time.sleep(2.0)
-    proxy = requests.get(f"{base_url}/api/get_proxies", headers={"X-Api-Key": key}).json()["proxy"]
+    proxy = requests.get(f"{base_url}/api/get_proxies", params={"key": key}).json()["proxy"]
     assert proxy.endswith(":7002"), proxy

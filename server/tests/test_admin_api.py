@@ -123,7 +123,7 @@ def test_delete_node_removes_node_rules_stats_and_revokes_secret(client):
     assert db.get_rule_stats(conn, rule_id) is None
     assert db.get_rule(conn, other_rule) is not None  # other nodes untouched
     # cache refreshed inline: the deleted node's rule is no longer served
-    assert client.get("/api/get_proxies", headers={"X-Api-Key": key}).status_code == 503
+    assert client.get("/api/get_proxies", params={"key": key}).status_code == 503
     # secret revoked
     resp = client.get(f"/api/nodes/{node_id}/desired-state",
                       headers={"Authorization": f"Bearer {secret}"})

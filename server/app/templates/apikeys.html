@@ -44,7 +44,7 @@
         const key = select.value;
         const centralUrl = {{ central_url | tojson }};
         document.getElementById("preview-command").value =
-          `curl -H "X-Api-Key: ${key}" "${centralUrl}/api/get_proxies?type=txt"`;
+          `curl "${centralUrl}/api/get_proxies?type=txt&key=${key}"`;
       }
       async function copyProxyPreview() {
         const input = document.getElementById("preview-command");
