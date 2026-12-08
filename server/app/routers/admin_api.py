@@ -79,6 +79,32 @@ def _reject_duplicate_port(conn, node_id: int, listen_port: int, exclude_rule_id
         )
 
 
+@router.post("/api/nodes/{node_id}/pause")
+def pause_node(
+    node_id: int,
+    request: Request,
+    _admin: str = Depends(require_admin_session),
+) -> dict:
+    conn = request.app.state.db_conn
+    if not db.set_node_paused(conn, node_id, True):
+        raise HTTPException(status_code=404, detail="node not found")
+    request.app.state.cache.refresh()
+    return {"ok": True}
+
+
+@router.post("/api/nodes/{node_id}/resume")
+def resume_node(
+    node_id: int,
+    request: Request,
+    _admin: str = Depends(require_admin_session),
+) -> dict:
+    conn = request.app.state.db_conn
+    if not db.set_node_paused(conn, node_id, False):
+        raise HTTPException(status_code=404, detail="node not found")
+    request.app.state.cache.refresh()
+    return {"ok": True}
+
+
 @router.delete("/api/nodes/{node_id}", status_code=204)
 def delete_node(
     node_id: int,

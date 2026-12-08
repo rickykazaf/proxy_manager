@@ -165,11 +165,34 @@ def _with_total(totals: dict) -> dict:
 
 
 def _traffic_summary(conn) -> dict:
-    """Global lifetime and today's (display-local day) traffic totals, across all nodes."""
+    """Global lifetime and today's (display-local day) traffic totals, across all nodes,
+    plus a real-time bandwidth estimate split into upload/download."""
     today = _local_now().date().isoformat()
+
+    total_rate = 0.0
+    total_bytes_in = 0
+    total_bytes_out = 0
+    for node in db.list_nodes(conn):
+        for rule in db.list_rules(conn, node_id=node["id"]):
+            stats = db.get_rule_stats(conn, rule["id"])
+            if stats is None:
+                continue
+            total_rate += stats["rate_bps"]
+            total_bytes_in += stats["bytes_in"]
+            total_bytes_out += stats["bytes_out"]
+
+    total_bytes = total_bytes_in + total_bytes_out
+    if total_bytes > 0:
+        rate_in = total_rate * total_bytes_in / total_bytes
+        rate_out = total_rate * total_bytes_out / total_bytes
+    else:
+        rate_in = rate_out = 0.0
+
     return {
         "lifetime": _with_total(db.get_lifetime_traffic_totals(conn)),
         "today": _with_total(db.get_daily_traffic_totals(conn, today)),
+        "rate_in": rate_in,
+        "rate_out": rate_out,
     }
 
 

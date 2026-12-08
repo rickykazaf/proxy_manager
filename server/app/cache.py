@@ -61,6 +61,7 @@ class ProxyCache:
                 FROM rules
                 JOIN nodes ON rules.node_id = nodes.id
                 WHERE rules.enabled = 1
+                  AND COALESCE(nodes.paused, 0) = 0
                   AND nodes.last_seen_at IS NOT NULL
                   AND nodes.last_seen_at >= ?
                   -- Per-rule evidence the agent actually has this rule

@@ -24,7 +24,7 @@
      poll pauses while any node checkbox is selected (see
      shouldPollNodes()), same reasoning as node_detail.html's rule table. -->
 <div id="nodes-wrap" hx-get="/admin/nodes" hx-trigger="every 3s [shouldPollNodes()]" hx-select="#nodes-wrap" hx-target="#nodes-wrap" hx-swap="outerHTML">
-  <div class="card" style="display: flex; gap: 2.5rem;">
+  <div class="card" style="display: flex; gap: 2.5rem; flex-wrap: wrap;">
     <div>
       <h2>全部流量</h2>
       <p style="margin: 0;">
@@ -39,6 +39,18 @@
         <strong style="font-size: 1.3rem;">{{ summary.today.total | human_bytes }}</strong>
         <span class="muted">出 {{ summary.today.bytes_out | human_bytes }}
           &middot; 入 {{ summary.today.bytes_in | human_bytes }}</span>
+      </p>
+    </div>
+    <div>
+      <h2>上行带宽</h2>
+      <p style="margin: 0;">
+        <strong style="font-size: 1.3rem;">{{ summary.rate_out | human_rate }}</strong>
+      </p>
+    </div>
+    <div>
+      <h2>下行带宽</h2>
+      <p style="margin: 0;">
+        <strong style="font-size: 1.3rem;">{{ summary.rate_in | human_rate }}</strong>
       </p>
     </div>
   </div>
@@ -63,7 +75,8 @@
         <td>{{ node.name }} <span class="muted">#{{ node.id }}</span></td>
         <td>{{ node.ip_address }}</td>
         <td>
-          {% if node.online %}<span class="status is-on">在线</span>
+          {% if node.paused %}<span class="status is-off">已暂停</span>
+          {% elif node.online %}<span class="status is-on">在线</span>
           {% else %}<span class="status is-off">离线</span>{% endif %}
         </td>
         <td class="muted">{{ node.stats.rate_bps | human_rate if node.stats else "-" }}</td>
@@ -80,6 +93,18 @@
             <a href="/admin/nodes/{{ node.id }}" class="btn btn-secondary">查看规则</a>
             {% if rule_templates %}
             <button class="btn-secondary" onclick="openTemplateModal([{{ node.id }}])">更换模板</button>
+            {% endif %}
+            {% if node.paused %}
+            <button class="btn-secondary"
+                    hx-post="/admin/api/nodes/{{ node.id }}/resume"
+                    hx-swap="none"
+                    hx-on::after-request="if(event.detail.successful) window.location.reload()">恢复</button>
+            {% else %}
+            <button class="btn-quiet"
+                    hx-post="/admin/api/nodes/{{ node.id }}/pause"
+                    hx-confirm="暂停节点 {{ node.name }}?暂停后 get_proxies 不再返回该节点的代理,但节点上的 gost 转发不会停止。"
+                    hx-swap="none"
+                    hx-on::after-request="if(event.detail.successful) window.location.reload()">暂停</button>
             {% endif %}
             <button class="btn-danger-quiet"
                     hx-delete="/admin/api/nodes/{{ node.id }}"

@@ -65,6 +65,10 @@ def init_db(conn: sqlite3.Connection) -> None:
     # failed (or that was never applied at all) is never handed out by
     # `get_proxies`. Added after the initial schema shipped, so migrate
     # older databases in place.
+    node_columns = {row[1] for row in cursor.execute("PRAGMA table_info(nodes)")}
+    if "paused" not in node_columns:
+        cursor.execute("ALTER TABLE nodes ADD COLUMN paused INTEGER DEFAULT 0")
+
     rule_columns = {row[1] for row in cursor.execute("PRAGMA table_info(rules)")}
     if "confirmed_at" not in rule_columns:
         cursor.execute("ALTER TABLE rules ADD COLUMN confirmed_at TEXT")
@@ -324,6 +328,14 @@ def touch_node_last_seen(conn: sqlite3.Connection, node_id: int, ts: str) -> Non
     cursor = conn.cursor()
     cursor.execute("UPDATE nodes SET last_seen_at = ? WHERE id = ?", (ts, node_id))
     conn.commit()
+
+
+def set_node_paused(conn: sqlite3.Connection, node_id: int, paused: bool) -> bool:
+    """Pause or resume a node. Returns False if node not found."""
+    cursor = conn.cursor()
+    cursor.execute("UPDATE nodes SET paused = ? WHERE id = ?", (int(paused), node_id))
+    conn.commit()
+    return cursor.rowcount == 1
 
 
 def create_register_token(conn: sqlite3.Connection, token: str, expires_at: str) -> None:
