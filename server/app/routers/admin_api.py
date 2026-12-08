@@ -305,41 +305,61 @@ def update_rule_template(
     _admin: str = Depends(require_admin_session),
 ) -> dict:
     conn = request.app.state.db_conn
-    # Capture old ports BEFORE the update so we can clean up rules for
-    # ports that are being REMOVED from the template (the user's most
-    # common edit). Without this, removed-port rules would survive on
-    # nodes because they're no longer in the new template's port list.
     old_template = db.get_rule_template(conn, template_id)
     if old_template is None:
         raise HTTPException(status_code=404, detail="rule template not found")
-    old_ports = [item["listen_port"] for item in old_template["items"]]
+    old_items_by_port = {item["listen_port"]: item for item in old_template["items"]}
 
     db.update_rule_template(conn, template_id, body.name,
                             [item.model_dump() for item in body.items])
 
     template = db.get_rule_template(conn, template_id)
-    new_ports = [item["listen_port"] for item in template["items"]]
-    all_ports = list(set(old_ports + new_ports))
+    new_items_by_port = {item["listen_port"]: item for item in template["items"]}
 
-    # Re-sync ALL nodes: delete tracked rules + legacy untracked rules
-    # matching any old or new port, then recreate from updated template.
+    old_ports = set(old_items_by_port)
+    new_ports = set(new_items_by_port)
+    removed_ports = old_ports - new_ports
+    added_ports = new_ports - old_ports
+    kept_ports = old_ports & new_ports
+
+    # Surgical sync: UPDATE in place (keeps rule_id + confirmed_at),
+    # only DELETE removed ports, only CREATE added ports. If the target
+    # didn't change at all, confirmed_at is preserved and get_proxies
+    # keeps serving the rule without any blip.
     all_nodes = db.list_nodes(conn)
-    synced = False
+    changed = False
     for node in all_nodes:
         nid = node["id"]
-        removed = db.delete_template_rules_on_node(conn, nid, template_id)
-        removed += db.delete_rules_by_ports_on_node(conn, nid, all_ports)
-        if removed > 0:
-            synced = True
-        for item in template["items"]:
-            if db.enabled_rule_with_port(conn, nid, item["listen_port"]) is None:
+        node_rules = db.list_rules(conn, node_id=nid)
+        rules_by_port = {r["listen_port"]: r for r in node_rules}
+
+        for port in removed_ports:
+            if port in rules_by_port:
+                db.delete_rule(conn, rules_by_port[port]["id"])
+                changed = True
+
+        for port in kept_ports:
+            if port in rules_by_port:
+                new_item = new_items_by_port[port]
+                db.update_rule(conn, rules_by_port[port]["id"],
+                               target_host=new_item["target_host"],
+                               target_port=new_item["target_port"],
+                               username_template=new_item["username_template"],
+                               password_template=new_item["password_template"],
+                               source_template_id=template_id)
+                changed = True
+
+        for port in added_ports:
+            if db.enabled_rule_with_port(conn, nid, port) is None:
+                new_item = new_items_by_port[port]
                 db.create_rule(
-                    conn, nid, item["listen_port"], item["target_host"],
-                    item["target_port"], item["username_template"], item["password_template"],
-                    source_template_id=template_id,
+                    conn, nid, port, new_item["target_host"],
+                    new_item["target_port"], new_item["username_template"],
+                    new_item["password_template"], source_template_id=template_id,
                 )
-                synced = True
-    if synced:
+                changed = True
+
+    if changed:
         request.app.state.cache.refresh()
 
     return _template_dict(template)
@@ -407,43 +427,66 @@ def reapply_template_to_all_nodes(
     request: Request,
     _admin: str = Depends(require_admin_session),
 ) -> dict:
-    """Delete every rule on every node that came from this template (or
-    matches its ports, for old rules created before source_template_id
-    tracking), then re-create from the template's current items."""
+    """Ensure every node has exactly the template's current rules.
+
+    Uses in-place UPDATE for ports that already exist (preserving rule_id
+    and confirmed_at so get_proxies never 503s), only DELETE for ports
+    removed from the template, and CREATE for newly added ports. Also
+    cleans up legacy untracked rules by matching ports + source_template_id.
+    """
     conn = request.app.state.db_conn
     template = db.get_rule_template(conn, template_id)
     if template is None:
         raise HTTPException(status_code=404, detail="rule template not found")
 
-    tpl_ports = [item["listen_port"] for item in template["items"]]
-    # Also collect ports from tracked rules (may include ports that were
-    # REMOVED from the template in a prior edit but whose rules still
-    # exist on nodes under source_template_id).
+    tpl_items_by_port = {item["listen_port"]: item for item in template["items"]}
+    tpl_ports = set(tpl_items_by_port)
+
+    # Collect ports from old tracked rules that may no longer be in the
+    # template (removed in a prior edit) — these need cleanup too.
     cursor = conn.cursor()
     cursor.execute(
         "SELECT DISTINCT listen_port FROM rules WHERE source_template_id = ?",
         (template_id,),
     )
-    tracked_ports = [row[0] for row in cursor.fetchall()]
-    all_ports = list(set(tpl_ports + tracked_ports))
+    stale_tracked_ports = {row[0] for row in cursor.fetchall()} - tpl_ports
 
     all_nodes = db.list_nodes(conn)
+    updated = 0
     removed = 0
     created = 0
     for node in all_nodes:
         nid = node["id"]
-        removed += db.delete_template_rules_on_node(conn, nid, template_id)
-        removed += db.delete_rules_by_ports_on_node(conn, nid, all_ports)
-        for item in template["items"]:
-            if db.enabled_rule_with_port(conn, nid, item["listen_port"]) is None:
+        node_rules = db.list_rules(conn, node_id=nid)
+        rules_by_port = {r["listen_port"]: r for r in node_rules}
+
+        # Delete stale tracked rules (ports removed from template)
+        for port in stale_tracked_ports:
+            if port in rules_by_port:
+                db.delete_rule(conn, rules_by_port[port]["id"])
+                removed += 1
+
+        # Update or create for each current template item
+        for port, item in tpl_items_by_port.items():
+            if port in rules_by_port:
+                db.update_rule(conn, rules_by_port[port]["id"],
+                               target_host=item["target_host"],
+                               target_port=item["target_port"],
+                               username_template=item["username_template"],
+                               password_template=item["password_template"],
+                               source_template_id=template_id)
+                updated += 1
+            else:
                 db.create_rule(
-                    conn, nid, item["listen_port"], item["target_host"],
-                    item["target_port"], item["username_template"], item["password_template"],
-                    source_template_id=template_id,
+                    conn, nid, port, item["target_host"],
+                    item["target_port"], item["username_template"],
+                    item["password_template"], source_template_id=template_id,
                 )
                 created += 1
+
     request.app.state.cache.refresh()
-    return {"removed": removed, "created": created, "nodes": len(all_nodes)}
+    return {"updated": updated, "removed": removed, "created": created,
+            "nodes": len(all_nodes)}
 
 
 @router.post("/api/rule-templates/{template_id}/apply")
