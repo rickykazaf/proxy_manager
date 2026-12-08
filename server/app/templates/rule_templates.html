@@ -51,6 +51,7 @@
             {% else %}
             <button class="btn-secondary" onclick="toggleDefault({{ t.id }}, true)">设为默认</button>
             {% endif %}
+            <button class="btn-quiet" onclick="cloneTemplate({{ t.id }})">复制</button>
             <button class="btn-secondary" onclick="reapplyAll({{ t.id }}, '{{ t.name }}')">重新应用到所有节点</button>
             <button class="btn-danger-quiet"
                     hx-delete="/admin/api/rule-templates/{{ t.id }}"
@@ -167,6 +168,15 @@
       window.location.reload();
     } else {
       alert("操作失败");
+    }
+  }
+
+  async function cloneTemplate(templateId) {
+    const resp = await fetch(`/admin/api/rule-templates/${templateId}/clone`, { method: "POST" });
+    if (resp.ok) {
+      window.location.reload();
+    } else {
+      alert("复制失败");
     }
   }
 
