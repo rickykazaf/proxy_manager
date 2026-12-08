@@ -13,6 +13,8 @@ def get_connection(db_path: str, check_same_thread: bool = True) -> sqlite3.Conn
     """
     conn = sqlite3.connect(db_path, check_same_thread=check_same_thread)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=5000")
     return conn
 
 
@@ -492,8 +494,10 @@ def confirm_rule_applied(
 
 
 def delete_rule(conn: sqlite3.Connection, rule_id: int) -> bool:
-    """Delete a rule. Returns True if a row was actually removed."""
+    """Delete a rule and its associated stats/traffic data."""
     cursor = conn.cursor()
+    cursor.execute("DELETE FROM rule_stats WHERE rule_id = ?", (rule_id,))
+    cursor.execute("DELETE FROM rule_hourly_traffic WHERE rule_id = ?", (rule_id,))
     cursor.execute("DELETE FROM rules WHERE id = ?", (rule_id,))
     conn.commit()
     return cursor.rowcount == 1

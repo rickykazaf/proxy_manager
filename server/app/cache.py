@@ -48,46 +48,45 @@ class ProxyCache:
 
     def refresh(self) -> None:
         threshold_iso = online_threshold_iso(self._now_fn())
-        with self._lock:
-            cursor = self._conn.cursor()
-            cursor.execute(
-                """
-                SELECT rules.id AS rule_id,
-                       rules.node_id AS node_id,
-                       nodes.ip_address AS ip_address,
-                       rules.listen_port AS listen_port,
-                       rules.username_template AS username_template,
-                       rules.password_template AS password_template
-                FROM rules
-                JOIN nodes ON rules.node_id = nodes.id
-                WHERE rules.enabled = 1
-                  AND COALESCE(nodes.paused, 0) = 0
-                  AND nodes.last_seen_at IS NOT NULL
-                  AND nodes.last_seen_at >= ?
-                  -- Per-rule evidence the agent actually has this rule
-                  -- running in gost with its current config (set only by
-                  -- /report, cleared on config change) -- a node merely
-                  -- being alive is not enough to serve its rules.
-                  AND rules.confirmed_at IS NOT NULL
-                  AND rules.confirmed_at >= ?
-                """,
-                (threshold_iso, threshold_iso),
+        # Query OUTSIDE the lock so get_proxies callers aren't blocked
+        # while SQLite works; swap results INSIDE the lock (atomic pointer
+        # replacement, no readers see a half-built list).
+        cursor = self._conn.cursor()
+        cursor.execute(
+            """
+            SELECT rules.id AS rule_id,
+                   rules.node_id AS node_id,
+                   nodes.ip_address AS ip_address,
+                   rules.listen_port AS listen_port,
+                   rules.username_template AS username_template,
+                   rules.password_template AS password_template
+            FROM rules
+            JOIN nodes ON rules.node_id = nodes.id
+            WHERE rules.enabled = 1
+              AND COALESCE(nodes.paused, 0) = 0
+              AND nodes.last_seen_at IS NOT NULL
+              AND nodes.last_seen_at >= ?
+              AND rules.confirmed_at IS NOT NULL
+              AND rules.confirmed_at >= ?
+            """,
+            (threshold_iso, threshold_iso),
+        )
+        entries = [
+            CacheEntry(
+                rule_id=row["rule_id"],
+                node_id=row["node_id"],
+                ip_address=row["ip_address"],
+                listen_port=row["listen_port"],
+                username_template=row["username_template"],
+                password_template=row["password_template"],
             )
-            entries = [
-                CacheEntry(
-                    rule_id=row["rule_id"],
-                    node_id=row["node_id"],
-                    ip_address=row["ip_address"],
-                    listen_port=row["listen_port"],
-                    username_template=row["username_template"],
-                    password_template=row["password_template"],
-                )
-                for row in cursor.fetchall()
-            ]
+            for row in cursor.fetchall()
+        ]
 
-            cursor.execute("SELECT key FROM apikeys WHERE revoked = 0")
-            apikeys = {row["key"] for row in cursor.fetchall()}
+        cursor.execute("SELECT key FROM apikeys WHERE revoked = 0")
+        apikeys = {row["key"] for row in cursor.fetchall()}
 
+        with self._lock:
             self._entries = entries
             self._apikeys = apikeys
 

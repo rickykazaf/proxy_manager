@@ -1,4 +1,4 @@
-import itertools
+import random
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import PlainTextResponse
@@ -6,11 +6,6 @@ from fastapi.responses import PlainTextResponse
 from server.app.credentials import render_template
 
 router = APIRouter(prefix="/api")
-
-# Module-level round-robin index. No weighting/fairness guarantees are
-# required by the spec -- this just rotates through whatever
-# `cache.get_active_entries()` returns on each call.
-_round_robin_counter = itertools.count()
 
 
 @router.get("/get_proxies", response_model=None)
@@ -38,8 +33,7 @@ def get_proxies(
     if not entries:
         raise HTTPException(status_code=503, detail="no active proxies available")
 
-    index = next(_round_robin_counter) % len(entries)
-    entry = entries[index]
+    entry = random.choice(entries)
 
     # Render the templates fresh, inside this handler, on every single
     # call -- never in ProxyCache.refresh() and never cached on the

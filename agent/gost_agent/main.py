@@ -62,12 +62,19 @@ def load_or_register(
     ``node_secret`` is a credential) for reuse on the next run.
     """
     if os.path.exists(config_path):
-        with open(config_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        client = central_factory(central_url)
-        client.node_id = data["node_id"]
-        client.node_secret = data["node_secret"]
-        return client
+        try:
+            with open(config_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            client = central_factory(central_url)
+            client.node_id = data["node_id"]
+            client.node_secret = data["node_secret"]
+            return client
+        except (json.JSONDecodeError, KeyError) as exc:
+            logger.warning(
+                "corrupt node identity file %s (%s), removing it so "
+                "re-registration can proceed", config_path, exc,
+            )
+            os.remove(config_path)
 
     if not token:
         raise ValueError(

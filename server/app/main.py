@@ -1,8 +1,11 @@
 import asyncio
+import logging
 
 from fastapi import FastAPI
 
 from server.app import config, db
+
+logger = logging.getLogger(__name__)
 from server.app.cache import ProxyCache
 from server.app.routers import admin_api, dashboard, install_files, node_api, public_api
 
@@ -33,7 +36,10 @@ async def _refresh_cache_forever() -> None:
     """Background loop: refresh `app.state.cache` every `CACHE_REFRESH_SECONDS`."""
     while True:
         await asyncio.sleep(config.CACHE_REFRESH_SECONDS)
-        app.state.cache.refresh()
+        try:
+            app.state.cache.refresh()
+        except Exception:
+            logger.exception("cache refresh failed, will retry next cycle")
 
 
 @app.on_event("startup")
