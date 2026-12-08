@@ -417,6 +417,21 @@ def delete_template_rules_on_node(conn: sqlite3.Connection,
     return cursor.rowcount
 
 
+def delete_rules_by_ports_on_node(conn: sqlite3.Connection,
+                                  node_id: int, ports: list[int]) -> int:
+    """Delete all rules on `node_id` whose listen_port is in `ports`."""
+    if not ports:
+        return 0
+    placeholders = ",".join("?" for _ in ports)
+    cursor = conn.cursor()
+    cursor.execute(
+        f"DELETE FROM rules WHERE node_id = ? AND listen_port IN ({placeholders})",
+        [node_id, *ports],
+    )
+    conn.commit()
+    return cursor.rowcount
+
+
 # Changing any of these means whatever the agent previously confirmed as
 # running no longer matches the rule, so the confirmation must be dropped
 # until the agent re-applies and re-confirms the new config.

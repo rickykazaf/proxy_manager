@@ -51,6 +51,7 @@
             {% else %}
             <button class="btn-secondary" onclick="toggleDefault({{ t.id }}, true)">设为默认</button>
             {% endif %}
+            <button class="btn-secondary" onclick="reapplyAll({{ t.id }}, '{{ t.name }}')">重新应用到所有节点</button>
             <button class="btn-danger-quiet"
                     hx-delete="/admin/api/rule-templates/{{ t.id }}"
                     hx-confirm="删除模板 {{ t.name }}?(已经应用出去的规则不受影响)"
@@ -166,6 +167,18 @@
       window.location.reload();
     } else {
       alert("操作失败");
+    }
+  }
+
+  async function reapplyAll(templateId, templateName) {
+    if (!confirm(`将模板「${templateName}」重新应用到所有节点?\n\n这会删除所有节点上该模板对应端口的旧规则,然后按最新模板重建。`)) return;
+    const resp = await fetch(`/admin/api/rule-templates/${templateId}/reapply-all`, { method: "POST" });
+    const body = await resp.json();
+    if (resp.ok) {
+      alert(`完成: 删除 ${body.removed} 条旧规则,新建 ${body.created} 条规则,涉及 ${body.nodes} 个节点。`);
+      window.location.reload();
+    } else {
+      alert("操作失败: " + JSON.stringify(body.detail || resp.statusText));
     }
   }
 

@@ -367,6 +367,43 @@ def delete_rule_template(
         raise HTTPException(status_code=404, detail="rule template not found")
 
 
+@router.post("/api/rule-templates/{template_id}/reapply-all")
+def reapply_template_to_all_nodes(
+    template_id: int,
+    request: Request,
+    _admin: str = Depends(require_admin_session),
+) -> dict:
+    """Delete every rule on every node that came from this template (or
+    matches its ports, for old rules created before source_template_id
+    tracking), then re-create from the template's current items."""
+    conn = request.app.state.db_conn
+    template = db.get_rule_template(conn, template_id)
+    if template is None:
+        raise HTTPException(status_code=404, detail="rule template not found")
+
+    tpl_ports = [item["listen_port"] for item in template["items"]]
+    all_nodes = db.list_nodes(conn)
+    removed = 0
+    created = 0
+    for node in all_nodes:
+        nid = node["id"]
+        # Remove rules that are tracked by source_template_id
+        removed += db.delete_template_rules_on_node(conn, nid, template_id)
+        # Also remove any untracked legacy rules whose ports match the
+        # template (created before source_template_id tracking existed).
+        removed += db.delete_rules_by_ports_on_node(conn, nid, tpl_ports)
+        for item in template["items"]:
+            if db.enabled_rule_with_port(conn, nid, item["listen_port"]) is None:
+                db.create_rule(
+                    conn, nid, item["listen_port"], item["target_host"],
+                    item["target_port"], item["username_template"], item["password_template"],
+                    source_template_id=template_id,
+                )
+                created += 1
+    request.app.state.cache.refresh()
+    return {"removed": removed, "created": created, "nodes": len(all_nodes)}
+
+
 @router.post("/api/rule-templates/{template_id}/apply")
 def apply_rule_template(
     template_id: int,
