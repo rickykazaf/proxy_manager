@@ -33,6 +33,20 @@ def register_node(body: RegisterRequest, request: Request) -> dict:
     # the agent's `/report` can set; see `ProxyCache.refresh`.)
     db.touch_node_last_seen(conn, node_id, now)
 
+    # Auto-apply the default rule template (if one is set) so new nodes
+    # come online with a ready-made set of forwarding rules instead of
+    # requiring the admin to manually apply a template after every install.
+    default_tpl = db.get_default_template(conn)
+    if default_tpl is not None:
+        for item in default_tpl["items"]:
+            if db.enabled_rule_with_port(conn, node_id, item["listen_port"]) is None:
+                db.create_rule(
+                    conn, node_id, item["listen_port"], item["target_host"],
+                    item["target_port"], item["username_template"], item["password_template"],
+                    source_template_id=default_tpl["id"],
+                )
+        request.app.state.cache.refresh()
+
     return {"node_id": node_id, "node_secret": node_secret}
 
 

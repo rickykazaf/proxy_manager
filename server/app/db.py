@@ -68,6 +68,8 @@ def init_db(conn: sqlite3.Connection) -> None:
     rule_columns = {row[1] for row in cursor.execute("PRAGMA table_info(rules)")}
     if "confirmed_at" not in rule_columns:
         cursor.execute("ALTER TABLE rules ADD COLUMN confirmed_at TEXT")
+    if "source_template_id" not in rule_columns:
+        cursor.execute("ALTER TABLE rules ADD COLUMN source_template_id INTEGER")
 
     # Create apikeys table
     cursor.execute("""
@@ -118,9 +120,14 @@ def init_db(conn: sqlite3.Connection) -> None:
         CREATE TABLE IF NOT EXISTS rule_templates (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL,
+            is_default INTEGER DEFAULT 0,
             created_at TEXT
         )
     """)
+    # Migration for existing databases that lack is_default.
+    cols = {row[1] for row in cursor.execute("PRAGMA table_info(rule_templates)")}
+    if "is_default" not in cols:
+        cursor.execute("ALTER TABLE rule_templates ADD COLUMN is_default INTEGER DEFAULT 0")
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS rule_template_items (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -259,6 +266,50 @@ def get_rule_template(conn: sqlite3.Connection, template_id: int) -> dict | None
     return template
 
 
+def update_rule_template(conn: sqlite3.Connection, template_id: int,
+                         name: str, items: list[dict]) -> bool:
+    """Replace a template's name and items atomically. Returns False if not found."""
+    with conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT id FROM rule_templates WHERE id = ?", (template_id,))
+        if cursor.fetchone() is None:
+            return False
+        cursor.execute("UPDATE rule_templates SET name = ? WHERE id = ?", (name, template_id))
+        cursor.execute("DELETE FROM rule_template_items WHERE template_id = ?", (template_id,))
+        cursor.executemany(
+            """INSERT INTO rule_template_items
+               (template_id, listen_port, target_host, target_port, username_template, password_template)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            [(template_id, i["listen_port"], i["target_host"], i["target_port"],
+              i["username_template"], i["password_template"]) for i in items],
+        )
+    return True
+
+
+def set_default_template(conn: sqlite3.Connection, template_id: int | None) -> None:
+    """Mark `template_id` as the sole default (or clear all defaults if None)."""
+    with conn:
+        cursor = conn.cursor()
+        cursor.execute("UPDATE rule_templates SET is_default = 0 WHERE is_default = 1")
+        if template_id is not None:
+            cursor.execute("UPDATE rule_templates SET is_default = 1 WHERE id = ?", (template_id,))
+
+
+def get_default_template(conn: sqlite3.Connection) -> dict | None:
+    """Return the default template (with items), or None."""
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM rule_templates WHERE is_default = 1")
+    row = cursor.fetchone()
+    if row is None:
+        return None
+    template = dict(row)
+    cursor.execute(
+        "SELECT * FROM rule_template_items WHERE template_id = ? ORDER BY id", (template["id"],)
+    )
+    template["items"] = [dict(r) for r in cursor.fetchall()]
+    return template
+
+
 def delete_rule_template(conn: sqlite3.Connection, template_id: int) -> bool:
     """Delete a rule template and its items. Returns True if it existed."""
     with conn:
@@ -315,19 +366,43 @@ def create_rule(
     target_host: str,
     target_port: int,
     username_template: str,
-    password_template: str
+    password_template: str,
+    source_template_id: int | None = None,
 ) -> int:
     """Create a new rule and return its id."""
     cursor = conn.cursor()
     now = datetime.utcnow().isoformat()
     cursor.execute(
         """INSERT INTO rules
-           (node_id, listen_port, target_host, target_port, username_template, password_template, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)""",
-        (node_id, listen_port, target_host, target_port, username_template, password_template, now)
+           (node_id, listen_port, target_host, target_port, username_template,
+            password_template, created_at, source_template_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        (node_id, listen_port, target_host, target_port, username_template,
+         password_template, now, source_template_id)
     )
     conn.commit()
     return cursor.lastrowid
+
+
+def nodes_with_template_rules(conn: sqlite3.Connection, template_id: int) -> list[int]:
+    """Return distinct node_ids that have rules sourced from `template_id`."""
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT DISTINCT node_id FROM rules WHERE source_template_id = ?", (template_id,)
+    )
+    return [row[0] for row in cursor.fetchall()]
+
+
+def delete_template_rules_on_node(conn: sqlite3.Connection,
+                                  node_id: int, template_id: int) -> int:
+    """Delete all rules on `node_id` that were sourced from `template_id`. Returns count."""
+    cursor = conn.cursor()
+    cursor.execute(
+        "DELETE FROM rules WHERE node_id = ? AND source_template_id = ?",
+        (node_id, template_id),
+    )
+    conn.commit()
+    return cursor.rowcount
 
 
 # Changing any of these means whatever the agent previously confirmed as

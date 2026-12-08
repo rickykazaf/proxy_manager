@@ -244,6 +244,7 @@ def _template_dict(template: dict) -> dict:
     return {
         "id": template["id"],
         "name": template["name"],
+        "is_default": bool(template.get("is_default", 0)),
         "created_at": template["created_at"],
         "items": [
             {k: item[k] for k in
@@ -268,6 +269,65 @@ def create_rule_template(
 def list_rule_templates(request: Request, _admin: str = Depends(require_admin_session)) -> list[dict]:
     conn = request.app.state.db_conn
     return [_template_dict(t) for t in db.list_rule_templates(conn)]
+
+
+@router.put("/api/rule-templates/{template_id}")
+def update_rule_template(
+    template_id: int,
+    body: CreateRuleTemplateRequest,
+    request: Request,
+    _admin: str = Depends(require_admin_session),
+) -> dict:
+    conn = request.app.state.db_conn
+    if not db.update_rule_template(conn, template_id, body.name,
+                                   [item.model_dump() for item in body.items]):
+        raise HTTPException(status_code=404, detail="rule template not found")
+
+    # Re-sync nodes that already had this template applied: delete the old
+    # template-sourced rules and re-create from the updated items so the
+    # change takes effect in real time (the agent's next reconcile cycle
+    # will tear down stale gost services and stand up the new ones).
+    affected_nodes = db.nodes_with_template_rules(conn, template_id)
+    template = db.get_rule_template(conn, template_id)
+    for node_id in affected_nodes:
+        db.delete_template_rules_on_node(conn, node_id, template_id)
+        for item in template["items"]:
+            if db.enabled_rule_with_port(conn, node_id, item["listen_port"]) is None:
+                db.create_rule(
+                    conn, node_id, item["listen_port"], item["target_host"],
+                    item["target_port"], item["username_template"], item["password_template"],
+                    source_template_id=template_id,
+                )
+    if affected_nodes:
+        request.app.state.cache.refresh()
+
+    return _template_dict(template)
+
+
+@router.post("/api/rule-templates/{template_id}/set-default")
+def set_default_template(
+    template_id: int,
+    request: Request,
+    _admin: str = Depends(require_admin_session),
+) -> dict:
+    conn = request.app.state.db_conn
+    if db.get_rule_template(conn, template_id) is None:
+        raise HTTPException(status_code=404, detail="rule template not found")
+    db.set_default_template(conn, template_id)
+    return {"ok": True}
+
+
+@router.post("/api/rule-templates/{template_id}/unset-default")
+def unset_default_template(
+    template_id: int,
+    request: Request,
+    _admin: str = Depends(require_admin_session),
+) -> dict:
+    conn = request.app.state.db_conn
+    if db.get_rule_template(conn, template_id) is None:
+        raise HTTPException(status_code=404, detail="rule template not found")
+    db.set_default_template(conn, None)
+    return {"ok": True}
 
 
 @router.delete("/api/rule-templates/{template_id}", status_code=204)
@@ -316,6 +376,7 @@ def apply_rule_template(
             db.create_rule(
                 conn, node_id, item["listen_port"], item["target_host"], item["target_port"],
                 item["username_template"], item["password_template"],
+                source_template_id=template_id,
             )
             created += 1
     request.app.state.cache.refresh()
