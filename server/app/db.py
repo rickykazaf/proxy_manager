@@ -11,10 +11,15 @@ def get_connection(db_path: str, check_same_thread: bool = True) -> sqlite3.Conn
     pool). Callers that pass `check_same_thread=False` are responsible for
     serializing concurrent access to the connection themselves.
     """
-    conn = sqlite3.connect(db_path, check_same_thread=check_same_thread)
+    conn = sqlite3.connect(
+        db_path,
+        check_same_thread=check_same_thread,
+        timeout=30,
+        isolation_level=None,
+    )
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA busy_timeout=5000")
+    conn.execute("PRAGMA busy_timeout=30000")
     return conn
 
 
@@ -187,8 +192,9 @@ def delete_node(conn: sqlite3.Connection, node_id: int) -> bool:
 
     Returns False if the node did not exist.
     """
-    with conn:
-        cursor = conn.cursor()
+    cursor = conn.cursor()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
         cursor.execute(
             "DELETE FROM rule_stats WHERE rule_id IN (SELECT id FROM rules WHERE node_id = ?)",
             (node_id,),
@@ -199,7 +205,12 @@ def delete_node(conn: sqlite3.Connection, node_id: int) -> bool:
         )
         cursor.execute("DELETE FROM rules WHERE node_id = ?", (node_id,))
         cursor.execute("DELETE FROM nodes WHERE id = ?", (node_id,))
-        return cursor.rowcount == 1
+        result = cursor.rowcount == 1
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    return result
 
 
 def enabled_rule_with_port(
@@ -224,8 +235,9 @@ def enabled_rule_with_port(
 def create_rule_template(conn: sqlite3.Connection, name: str, items: list[dict]) -> int:
     """Create a rule template with its items in one transaction. Returns the template id."""
     now = datetime.utcnow().isoformat()
-    with conn:
-        cursor = conn.cursor()
+    cursor = conn.cursor()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
         cursor.execute(
             "INSERT INTO rule_templates (name, created_at) VALUES (?, ?)", (name, now)
         )
@@ -240,6 +252,10 @@ def create_rule_template(conn: sqlite3.Connection, name: str, items: list[dict])
                 for item in items
             ],
         )
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
     return template_id
 
 
@@ -275,11 +291,12 @@ def get_rule_template(conn: sqlite3.Connection, template_id: int) -> dict | None
 def update_rule_template(conn: sqlite3.Connection, template_id: int,
                          name: str, items: list[dict]) -> bool:
     """Replace a template's name and items atomically. Returns False if not found."""
-    with conn:
-        cursor = conn.cursor()
-        cursor.execute("SELECT id FROM rule_templates WHERE id = ?", (template_id,))
-        if cursor.fetchone() is None:
-            return False
+    cursor = conn.cursor()
+    cursor.execute("SELECT id FROM rule_templates WHERE id = ?", (template_id,))
+    if cursor.fetchone() is None:
+        return False
+    conn.execute("BEGIN IMMEDIATE")
+    try:
         cursor.execute("UPDATE rule_templates SET name = ? WHERE id = ?", (name, template_id))
         cursor.execute("DELETE FROM rule_template_items WHERE template_id = ?", (template_id,))
         cursor.executemany(
@@ -289,16 +306,24 @@ def update_rule_template(conn: sqlite3.Connection, template_id: int,
             [(template_id, i["listen_port"], i["target_host"], i["target_port"],
               i["username_template"], i["password_template"]) for i in items],
         )
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
     return True
 
 
 def set_default_template(conn: sqlite3.Connection, template_id: int | None) -> None:
     """Mark `template_id` as the sole default (or clear all defaults if None)."""
-    with conn:
-        cursor = conn.cursor()
-        cursor.execute("UPDATE rule_templates SET is_default = 0 WHERE is_default = 1")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute("UPDATE rule_templates SET is_default = 0 WHERE is_default = 1")
         if template_id is not None:
-            cursor.execute("UPDATE rule_templates SET is_default = 1 WHERE id = ?", (template_id,))
+            conn.execute("UPDATE rule_templates SET is_default = 1 WHERE id = ?", (template_id,))
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
 
 
 def get_default_template(conn: sqlite3.Connection) -> dict | None:
@@ -318,11 +343,17 @@ def get_default_template(conn: sqlite3.Connection) -> dict | None:
 
 def delete_rule_template(conn: sqlite3.Connection, template_id: int) -> bool:
     """Delete a rule template and its items. Returns True if it existed."""
-    with conn:
-        cursor = conn.cursor()
+    cursor = conn.cursor()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
         cursor.execute("DELETE FROM rule_template_items WHERE template_id = ?", (template_id,))
         cursor.execute("DELETE FROM rule_templates WHERE id = ?", (template_id,))
-        return cursor.rowcount == 1
+        result = cursor.rowcount == 1
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    return result
 
 
 def touch_node_last_seen(conn: sqlite3.Connection, node_id: int, ts: str) -> None:
